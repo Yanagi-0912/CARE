@@ -296,6 +296,16 @@ class Settings:
     RAG_COMPOUND_WEB_FOLLOWUP_TIMEOUT_SECONDS: float = float(
         os.getenv("RAG_COMPOUND_WEB_FOLLOWUP_TIMEOUT_SECONDS", "12")
     )
+    # 兩項獨立消融設定，均需拆題開啟；不在未評估前改變預設服務行為。
+    RAG_COMPOUND_SEMANTIC_ROUTING_ENABLED: bool = os.getenv(
+        "RAG_COMPOUND_SEMANTIC_ROUTING_ENABLED", "false"
+    ).lower() in ("1", "true", "yes", "on")
+    RAG_COMPOUND_CONTEXT_ENABLED: bool = os.getenv(
+        "RAG_COMPOUND_CONTEXT_ENABLED", "false"
+    ).lower() in ("1", "true", "yes", "on")
+    RAG_COMPOUND_VERIFICATION_TIMEOUT_SECONDS: float = float(
+        os.getenv("RAG_COMPOUND_VERIFICATION_TIMEOUT_SECONDS", "8")
+    )
 
     # 整條 RAG 管線的總逾時（秒）。0＝不設限。到點回 [RAG_ERR:TIMEOUT]，agent
     # 請使用者稍後再問。45 秒＝LINE loading 動畫上限 60 秒，扣掉 RAG 以外的段落；

@@ -18,6 +18,7 @@ from app.i18n.messages import t
 from app.services.rag import RagAnswerService
 from app.services.rag.cannot_answer import NO_ANSWER_SENTINEL
 from app.services.rag.cohere_reranker import VectorScoreReranker
+from app.services.rag.compound_answer_verifier import CompoundAnswerCheck
 from app.services.rag.fail_messages import is_rag_fail
 from app.services.rag.question_decomposer import SubQuestion
 from app.services.rag.retrieval_grader import Grade
@@ -78,11 +79,12 @@ class _Decomposer:
         return list(self.result)
 
 
-def _service(*, decomposer, grader, answer="關於魚油：魚油含 EPA [1]。", retriever=None):
+def _service(*, decomposer, grader, answer="關於魚油：魚油含 EPA [1]。", retriever=None, **options):
     gemini = MagicMock()
     gemini.chat_model.ainvoke = AsyncMock(return_value=AIMessage(content=answer))
     retriever = retriever or _Retriever(
-        {SUB_A.retrieval_query: DOCS_A, SUB_B.retrieval_query: DOCS_B, AGENT_QUERY: DOCS_ORIGINAL}
+        {SUB_A.retrieval_query: DOCS_A, SUB_B.retrieval_query: DOCS_B,
+         AGENT_QUERY: DOCS_ORIGINAL, MESSAGE: DOCS_ORIGINAL}
     )
     service = RagAnswerService(
         gemini_service=gemini,
@@ -93,6 +95,7 @@ def _service(*, decomposer, grader, answer="關於魚油：魚油含 EPA [1]。"
         speculative_generate=False,
         web_fallback_enabled=False,
         decomposer=decomposer,
+        **options,
     )
     return service, gemini, retriever
 
@@ -471,3 +474,131 @@ async def test_total_timeout_still_clears_sources_during_followup():
     finally:
         reset_request_rag_sources(token)
     assert started.is_set()
+
+
+async def test_semantic_routing_reaches_decomposer_without_punctuation_gate():
+    decomposer = _Decomposer(result=[])
+    service, _, retriever = _service(
+        decomposer=decomposer, grader=_Grader({AGENT_QUERY: Grade.CORRECT}),
+        compound_semantic_routing_enabled=True,
+    )
+    message = "想比較魚油和魚肝油，還有吃藥時的注意事項"
+    await service.answer(AGENT_QUERY, original_message=message)
+    assert decomposer.messages == [message]
+    # 語意判 single 時仍對完整查詢走原流程，沒有截掉需求。
+    assert retriever.queries == [AGENT_QUERY]
+
+
+@pytest.mark.parametrize("message", [None, "", "  "])
+async def test_semantic_routing_does_not_analyze_missing_original_message(message):
+    decomposer = _Decomposer()
+    service, _, _ = _service(
+        decomposer=decomposer, grader=_Grader({AGENT_QUERY: Grade.CORRECT}),
+        compound_semantic_routing_enabled=True,
+    )
+    await service.answer(AGENT_QUERY, original_message=message)
+    assert not decomposer.messages
+
+
+def _context_service(*, issues=(), grader=None, **options):
+    verifier = MagicMock()
+    verifier.verify = AsyncMock(return_value=CompoundAnswerCheck(issues))
+    service, gemini, retriever = _service(
+        decomposer=_Decomposer(),
+        grader=grader or _Grader({SUB_A.question: Grade.CORRECT, SUB_B.question: Grade.AMBIGUOUS,
+                                 AGENT_QUERY: Grade.CORRECT, MESSAGE: Grade.CORRECT}),
+        compound_context_enabled=True, compound_answer_verifier=verifier, **options,
+    )
+    return service, gemini, retriever, verifier
+
+
+async def test_context_preserves_original_and_checks_only_actual_evidence():
+    import json
+    service, gemini, _, verifier = _context_service()
+    await service.answer(AGENT_QUERY, original_message=MESSAGE)
+    prompt = _prompt_text(gemini)
+    assert MESSAGE in prompt
+    assert '"supported_questions": [' + json.dumps(SUB_A.question, ensure_ascii=False) in prompt
+    assert '"unresolved_questions": [' + json.dumps(SUB_B.question, ensure_ascii=False) in prompt
+    payload = verifier.verify.await_args.kwargs
+    assert payload["original_message"] == MESSAGE
+    assert payload["supported_questions"] == [SUB_A.question]
+    assert payload["unresolved_questions"] == [SUB_B.question]
+    assert [d.page_content for d in payload["docs"]] == [d.page_content for d in DOCS_A]
+    assert "出血風險" not in prompt
+
+
+async def test_failed_condition_check_discards_draft_and_uses_original_query(caplog):
+    service, gemini, retriever, verifier = _context_service(issues=("condition_drift",))
+    gemini.chat_model.ainvoke.side_effect = [AIMessage(content="錯換藥名的草稿 [1]。"),
+                                            AIMessage(content="完整原題回答 [1]。")]
+    with caplog.at_level("INFO"):
+        out = await service.answer(AGENT_QUERY, original_message=MESSAGE)
+    assert "錯換藥名" not in out and "完整原題回答" in out
+    assert retriever.queries[-1] == MESSAGE
+    verifier.verify.assert_awaited_once()
+    assert "stage=rag_compound_verify" in caplog.text and "passed=0" in caplog.text
+    assert MESSAGE not in caplog.text
+
+
+async def test_invalid_citation_falls_back_before_model_verification():
+    service, gemini, retriever, verifier = _context_service()
+    gemini.chat_model.ainvoke.side_effect = [AIMessage(content="草稿 [99]。"), AIMessage(content="原題 [1]。")]
+    out = await service.answer(AGENT_QUERY, original_message=MESSAGE)
+    assert "[99]" not in out and retriever.queries[-1] == MESSAGE
+    verifier.verify.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [RuntimeError("down"), ValueError("invalid payload")])
+async def test_verifier_failure_does_not_release_unverified_draft(error):
+    service, gemini, retriever, verifier = _context_service()
+    verifier.verify.side_effect = error
+    gemini.chat_model.ainvoke.side_effect = [AIMessage(content="未核對草稿 [1]。"), AIMessage(content="原題 [1]。")]
+    out = await service.answer(AGENT_QUERY, original_message=MESSAGE)
+    assert "未核對草稿" not in out
+    assert retriever.queries[-1] == MESSAGE
+
+
+async def test_verifier_timeout_is_bounded_and_falls_back():
+    service, _, retriever, verifier = _context_service(compound_verification_timeout_seconds=0.01)
+    async def slow(**kwargs):
+        await asyncio.Event().wait()
+    verifier.verify.side_effect = slow
+    await service.answer(AGENT_QUERY, original_message=MESSAGE)
+    assert retriever.queries[-1] == MESSAGE
+
+
+async def test_total_timeout_during_verification_clears_sources():
+    service, _, _, verifier = _context_service(total_timeout_seconds=0.02)
+    async def slow(**kwargs):
+        await asyncio.Event().wait()
+    verifier.verify.side_effect = slow
+    token = begin_request_rag_sources()
+    try:
+        assert "[RAG_ERR:TIMEOUT]" in await service.answer(AGENT_QUERY, original_message=MESSAGE)
+        assert get_request_rag_sources() == ()
+    finally:
+        reset_request_rag_sources(token)
+
+
+async def test_external_cancellation_reaches_verifier():
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    service, _, _, verifier = _context_service()
+    async def slow(**kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    verifier.verify.side_effect = slow
+    task = asyncio.create_task(service.answer(AGENT_QUERY, original_message=MESSAGE))
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cancelled.is_set()
+
+
+def test_context_mode_requires_verifier():
+    with pytest.raises(ValueError, match="requires compound_answer_verifier"):
+        _service(decomposer=_Decomposer(), grader=_Grader({}), compound_context_enabled=True)

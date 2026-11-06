@@ -92,3 +92,34 @@ async def test_gemini_decomposer_sends_original_message_in_prompt():
     assert [s.question for s in subs] == ["甲？", "乙？"]
     prompt = gemini.chat_model.ainvoke.await_args.args[0][0].content
     assert "使用者訊息：阿嬤好幾天沒便意是便祕嗎？平常要怎麼調整？" in prompt
+
+
+async def test_semantic_decomposer_accepts_distinct_verbatim_needs_without_question_marks():
+    message = "想知道午睡多久合適，還有打鼾應該看哪科"
+    raw = _raw("compound", [
+        {"ask_span": "午睡多久合適", "question": "午睡多久合適？"},
+        {"ask_span": "打鼾應該看哪科", "question": "打鼾應該看哪科？"},
+    ])
+    gemini = MagicMock()
+    gemini.chat_model.ainvoke = AsyncMock(return_value=AIMessage(content=raw))
+    subs = await GeminiQuestionDecomposer(gemini, semantic_routing=True).decompose(message)
+    assert [s.question for s in subs] == ["午睡多久合適？", "打鼾應該看哪科？"]
+
+
+@pytest.mark.parametrize("spans", [
+    ["午睡多久", "午睡多久"],  # 同一個目標被拆成兩題
+    ["午睡多久", "多久"],      # 同一個片段的子片段
+    ["午睡多久", "應該吃哪種藥"],  # 新增需求
+    ["午睡多久", None],
+])
+def test_semantic_decomposition_rejects_ungrounded_or_overlapping_needs(spans):
+    raw = _raw("compound", [{"ask_span": s, "question": "子問題"} for s in spans])
+    with pytest.raises(ValueError):
+        parse_decomposition(raw, original_message="午睡多久，打鼾看哪科")
+
+
+def test_semantic_decomposition_does_not_silently_truncate_four_needs():
+    message = "甲乙丙丁"
+    raw = _raw("compound", [{"ask_span": s, "question": s} for s in message])
+    with pytest.raises(ValueError):
+        parse_decomposition(raw, original_message=message)

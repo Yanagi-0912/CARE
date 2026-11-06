@@ -171,6 +171,7 @@ from app.services.rag.query_rewriter import (
     GeminiQueryRewriter,
 )
 from app.services.rag.question_decomposer import GeminiQuestionDecomposer
+from app.services.rag.compound_answer_verifier import GeminiCompoundAnswerVerifier
 from app.services.rag.jev_grader import JevRetrievalGrader
 from app.services.rag.retrieval_grader import (
     GRADE_THINKING_LEVEL,
@@ -444,7 +445,8 @@ _rag_decomposer = (
             api_key=settings.GEMINI_API_KEY,
             model_name=settings.MODEL_NAME,
             thinking_level=REWRITE_THINKING_LEVEL,
-        )
+        ),
+        semantic_routing=settings.RAG_COMPOUND_SEMANTIC_ROUTING_ENABLED,
     )
     if settings.RAG_COMPOUND_DECOMPOSE_ENABLED
     else None
@@ -468,6 +470,15 @@ _rag_answer_service = RagAnswerService(
     decomposer=_rag_decomposer,
     compound_web_followup_enabled=settings.RAG_COMPOUND_WEB_FOLLOWUP_ENABLED,
     compound_web_followup_timeout_seconds=settings.RAG_COMPOUND_WEB_FOLLOWUP_TIMEOUT_SECONDS,
+    compound_semantic_routing_enabled=settings.RAG_COMPOUND_SEMANTIC_ROUTING_ENABLED,
+    compound_context_enabled=settings.RAG_COMPOUND_CONTEXT_ENABLED,
+    compound_answer_verifier=(
+        GeminiCompoundAnswerVerifier(GeminiService(
+            api_key=settings.GEMINI_API_KEY, model_name=settings.MODEL_NAME,
+            thinking_level=REWRITE_THINKING_LEVEL,
+        )) if settings.RAG_COMPOUND_CONTEXT_ENABLED else None
+    ),
+    compound_verification_timeout_seconds=settings.RAG_COMPOUND_VERIFICATION_TIMEOUT_SECONDS,
 )
 
 _chat_history_repository = build_chat_history_repository(

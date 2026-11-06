@@ -10,6 +10,7 @@ from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.services.gemini import GeminiService
+from app.core.publish_date import format_publish_date
 
 ISSUE_CODES = (
     "condition_drift", "missing_supported_need", "unsupported_need_answered",
@@ -62,7 +63,12 @@ class GeminiCompoundAnswerVerifier:
             "unresolved_questions": unresolved_questions,
             "answer": answer,
             # 保留生成器實際看見的全文及同一套引用編號，不另用摘要代替核對證據。
-            "evidence": [{"index": i, "content": d.page_content} for i, d in enumerate(docs, 1)],
+            "evidence": [{
+                "index": i, "content": d.page_content,
+                "source_name": str(d.metadata.get("source_name") or "").strip(),
+                "title": str(d.metadata.get("original_title") or "").strip(),
+                "published_at": format_publish_date(d.metadata.get("published_at")),
+            } for i, d in enumerate(docs, 1)],
         }
         result = await self._gemini.chat_model.with_structured_output(
             CHECK_SCHEMA, method="json_schema",

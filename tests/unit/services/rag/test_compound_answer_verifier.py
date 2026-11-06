@@ -15,7 +15,9 @@ async def test_verifier_receives_original_conditions_and_exact_generation_eviden
     result = await GeminiCompoundAnswerVerifier(gemini).verify(
         original_message="醫師開的暈眩藥讓我想睡", supported_questions=["用藥後能騎車嗎"],
         unresolved_questions=["午睡多久"], answer="暈車藥的作用 [1]。",
-        docs=[Document(page_content="完整片段" * 1000)],
+        docs=[Document(page_content="完整片段" * 1000,
+                       metadata={"source_name": "查核平台", "original_title": "原始傳言與查核結論",
+                                 "published_at": "2026-11-06", "url": "https://example.org"})],
     )
     assert not result.passed
     assert result.issues == ("condition_drift",)
@@ -24,7 +26,9 @@ async def test_verifier_receives_original_conditions_and_exact_generation_eviden
     payload = json.loads(messages[1].content)
     assert payload["original_message"] == "醫師開的暈眩藥讓我想睡"
     assert payload["unresolved_questions"] == ["午睡多久"]
-    assert payload["evidence"] == [{"index": 1, "content": "完整片段" * 1000}]
+    assert payload["evidence"] == [{"index": 1, "content": "完整片段" * 1000,
+                                   "source_name": "查核平台", "title": "原始傳言與查核結論",
+                                   "published_at": "2026-11-06"}]
 
 
 @pytest.mark.parametrize("response", [{}, {"issues": None}, {"issues": "ok"}, {"issues": [True]}, {"issues": ["unknown"]}])

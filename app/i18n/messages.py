@@ -4515,13 +4515,13 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "th": "มีคำถามเรื่องสุขภาพ ส่งข้อความถามได้เลย จะพิมพ์ ส่งข้อความเสียง หรือส่งรูปก็ได้",
         "ja": "健康について気になることは、そのままメッセージで聞いてください。文字でも、音声メッセージでも、写真でも大丈夫です。",
     },
-    "welcome.swipe_hint": {
-        "zh-TW": "往左滑，看看我還能幫你做哪些事 →",
-        "en": "Swipe left to see what else I can do →",
-        "id": "Geser ke kiri untuk melihat apa lagi yang bisa saya bantu →",
-        "vi": "Vuốt sang trái để xem tôi còn giúp được gì →",
-        "th": "ปัดไปทางซ้ายเพื่อดูว่าช่วยอะไรได้อีกบ้าง →",
-        "ja": "左にスワイプすると、ほかにできることが見られます →",
+    "welcome.section_hint": {
+        "zh-TW": "選一個分類查看功能說明",
+        "en": "Choose a category to see what CARE can do.",
+        "id": "Pilih kategori untuk melihat fitur CARE.",
+        "vi": "Chọn một mục để xem các tính năng của CARE.",
+        "th": "เลือกหมวดหมู่เพื่อดูว่า CARE ช่วยอะไรได้บ้าง",
+        "ja": "カテゴリを選ぶと、CARE の機能を確認できます。",
     },
     "welcome.profile_button": {
         "zh-TW": "填寫我的健康資料",
@@ -4541,12 +4541,12 @@ _MESSAGES: dict[str, dict[str, str]] = {
     },
     # 引號裡的字要被 feature_guide_intent 認得（測試會檢查）。
     "welcome.recall_hint": {
-        "zh-TW": "想再看一次，點下方「功能說明」。",
-        "en": "To see this guide again, tap “Features” below.",
-        "id": "Untuk melihat panduan ini lagi, ketuk “Fitur” di bawah.",
-        "vi": "Muốn xem lại hướng dẫn này, chạm “Tính năng” bên dưới.",
-        "th": "หากต้องการดูคำแนะนำอีกครั้ง แตะ “ฟีเจอร์” ด้านล่าง",
-        "ja": "もう一度見るには、下の「機能一覧」をタップしてください。",
+        "zh-TW": "想再看一次，點下方按鈕或直接傳「功能說明」。",
+        "en": "Tap the button below or send “Features” to see this guide again.",
+        "id": "Ketuk tombol di bawah atau kirim “Fitur” untuk melihat panduan ini lagi.",
+        "vi": "Chạm nút bên dưới hoặc gửi “Tính năng” để xem lại hướng dẫn.",
+        "th": "แตะปุ่มด้านล่างหรือส่ง “ฟีเจอร์” เพื่อดูคำแนะนำอีกครั้ง",
+        "ja": "もう一度見るには、下のボタンをタップするか「機能一覧」と送信してください。",
     },
     "welcome.disclaimer": {
         "zh-TW": "CARE 提供衛教資訊，不能取代醫師診斷。緊急狀況請撥 119。",
@@ -4588,6 +4588,14 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "vi": "Hướng dẫn: {section}",
         "th": "วิธีใช้: {section}",
         "ja": "操作の例：{section}",
+    },
+    "feature_video.catalog_title": {
+        "zh-TW": "CARE 操作示範影片",
+        "en": "CARE video guides",
+        "id": "Video panduan CARE",
+        "vi": "Video hướng dẫn CARE",
+        "th": "วิดีโอสาธิตการใช้ CARE",
+        "ja": "CARE の操作ガイド動画",
     },
     "feature_video.hint": {
         "zh-TW": "點影片可以放大播放。畫面是示範，實際回覆會依你的問題不同。",

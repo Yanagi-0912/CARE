@@ -1,9 +1,8 @@
 """加好友時的歡迎卡，也是傳「功能說明」叫出來的那一份（見 feature_guide_intent）。
 
 收件人剛加入好友，多半還沒開過 LIFF——資料庫裡沒有 profile，也不知道 CARE 能
-做什麼。卡片是一則輪播：第一頁歡迎與填健康資料，後面每頁一類功能（分類見
-SECTIONS），每項寫在 LINE 裡怎麼說才會觸發。加好友只會收到這一次，所以第一頁
-告訴使用者之後怎麼再叫出來。
+做什麼。先送一張功能索引，點選分類才送該分類的說明卡。Mac LINE 曾把舊輪播的
+所有頁面合併成一大段文字，分類索引和說明各用一個 bubble，避免再次送出輪播。
 
 「試試看」按鈕是 message action，按下去等於使用者自己打了那句話，走一般文字訊息
 的處理流程，不需要額外的 postback 分支。按鈕只放沒有副作用、新好友也答得出來的
@@ -13,9 +12,8 @@ SECTIONS），每項寫在 LINE 裡怎麼說才會觸發。加好友只會收到
 是 kb-004；紅豆那題是 verdict-003，預期判定「錯誤」，會出判定卡。沒命中查核資料的
 謠言只會得到「證據不足」，拿來示範反而讓人以為查核沒用。
 
-box 的 action 雖然允許省略 label，這裡仍明確填入，與用藥卡片的格式一致：
-Mac LINE 9.6.1 能顯示用藥卡，卻將這組輪播攤成純文字。補 label 是待真機複測的
-相容性調整。label 最多 40 個 UTF-16 code units，截短的只是不顯示的動作標籤；
+box 的 action 明確填入 label，與用藥卡片的格式一致。label 最多 40 個 UTF-16
+code units，截短的只是不顯示的動作標籤；
 按鈕文字和送出的範例句都保留全文。快速回覆的 label 上限則是 20。
 相機與相簿只能放在快速回覆，Flex 裡沒有這兩種 action。
 """
@@ -38,7 +36,7 @@ from resources.flex_messages import theme
 
 
 class FeatureSection(NamedTuple):
-    """輪播的一頁。文字都是 i18n key 的一段，見 messages.py 的 welcome.section／feature。"""
+    """一張分類說明卡。文字見 messages.py 的 welcome.section／feature。"""
 
     key: str
     features: tuple[str, ...]
@@ -46,7 +44,7 @@ class FeatureSection(NamedTuple):
     examples: tuple[str, ...] = ()
 
 
-# 順序即輪播順序。
+# 順序即功能索引與影片清單的順序。
 SECTIONS: tuple[FeatureSection, ...] = (
     FeatureSection(
         "ai",
@@ -68,9 +66,7 @@ SECTIONS: tuple[FeatureSection, ...] = (
     ),
 )
 
-EXAMPLE_KEYS: tuple[str, ...] = tuple(key for section in SECTIONS for key in section.examples)
-
-# 「看操作示範」按鈕的 postback action（dispatcher 依此回示範影片）。
+FEATURE_SECTION_ACTION = "feature_section"
 FEATURE_VIDEO_ACTION = "feature_video"
 
 # 年齡、慢性病等欄位都在這一頁，agent 回答時會帶入（nodes.format_user_profile_prompt）。
@@ -81,27 +77,18 @@ def feature_video_postback(section: str) -> str:
     return f"action={FEATURE_VIDEO_ACTION}&section={section}"
 
 
+def feature_section_postback(section: str) -> str:
+    return f"action={FEATURE_SECTION_ACTION}&section={section}"
+
+
 def build_welcome_flex(
     liff_url: str,
     language: str | None = None,
     font_size: str | None = None,
-    *,
-    with_videos: bool = False,
 ) -> FlexMessage:
-    """歡迎卡。`liff_url` 為空時省略填資料按鈕，其餘照常。
-
-    `with_videos` 為真時每頁功能上方多一顆「看操作示範」。影片網址要用
-    PUBLIC_BASE_URL 組（LINE 伺服器來抓），沒設定就不放按鈕，免得按了沒影片。
-    """
+    """歡迎與功能索引。`liff_url` 為空時省略填資料按鈕。"""
     ft = theme.resolve_theme(font_size)
     title = t("welcome.title", language)
-    carousel = {
-        "type": "carousel",
-        "contents": [
-            _intro_bubble(title, liff_url, language, ft),
-            *(_section_bubble(section, language, ft, with_videos) for section in SECTIONS),
-        ],
-    }
     quick_reply = QuickReply(
         items=[
             QuickReplyItem(action=CameraAction(label=t("welcome.quick.camera", language))),
@@ -112,7 +99,7 @@ def build_welcome_flex(
     )
     return FlexMessage(
         altText=title,
-        contents=FlexContainer.from_dict(carousel),
+        contents=FlexContainer.from_dict(_intro_bubble(title, liff_url, language, ft)),
         quickReply=with_feature_guide(quick_reply, language),
     )
 
@@ -120,9 +107,17 @@ def build_welcome_flex(
 def _intro_bubble(title: str, liff_url: str, language: str | None, ft: theme.FlexTheme) -> dict[str, Any]:
     body: list[dict[str, Any]] = [
         _text(t("welcome.lead", language), ft.body, theme.TEXT),
-        {**_text(t("welcome.swipe_hint", language), ft.body, theme.BRAND), "weight": "bold"},
-        theme.divider(),
+        {**_text(t("welcome.section_hint", language), ft.body, theme.BRAND), "weight": "bold"},
     ]
+    for section in SECTIONS:
+        label = t(f"welcome.section.{section.key}.title", language)
+        body.append(
+            ft.secondary_button(
+                label,
+                _labeled_action(label, type="postback", data=feature_section_postback(section.key)),
+            )
+        )
+    body.append(theme.divider())
     if liff_url:
         profile_label = t("welcome.profile_button", language)
         body += [
@@ -141,9 +136,16 @@ def _intro_bubble(title: str, liff_url: str, language: str | None, ft: theme.Fle
     return _bubble(title, body, ft)
 
 
-def _section_bubble(
-    section: FeatureSection, language: str | None, ft: theme.FlexTheme, with_videos: bool
-) -> dict[str, Any]:
+def build_feature_section_flex(
+    section_key: str,
+    language: str | None = None,
+    font_size: str | None = None,
+    *,
+    with_videos: bool = False,
+) -> FlexMessage:
+    section = next(section for section in SECTIONS if section.key == section_key)
+    ft = theme.resolve_theme(font_size)
+    title = t(f"welcome.section.{section.key}.title", language)
     body: list[dict[str, Any]] = []
     if with_videos:
         video_label = t("welcome.video_button", language)
@@ -184,7 +186,11 @@ def _section_bubble(
                 for text in (t(key, language) for key in section.examples)
             ),
         ]
-    return _bubble(t(f"welcome.section.{section.key}.title", language), body, ft)
+    return FlexMessage(
+        altText=title,
+        contents=FlexContainer.from_dict(_bubble(title, body, ft)),
+        quickReply=with_feature_guide(language=language),
+    )
 
 
 def _bubble(title: str, body: list[dict[str, Any]], ft: theme.FlexTheme) -> dict[str, Any]:

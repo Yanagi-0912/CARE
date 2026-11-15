@@ -85,7 +85,7 @@ async def test_returning_user_gets_card_in_their_saved_settings():
     await dispatcher.handle(_follow_event(unblocked=True))
 
     card = _sent_card(replier)
-    header = card.to_dict()["contents"]["contents"][0]["header"]["contents"][0]
+    header = card.to_dict()["contents"]["header"]["contents"][0]
     assert card.alt_text == t("welcome.title", "en")
     assert header["size"] == _SIZE_SCALE["heading"]["xlarge"]
     language_service.get_language.assert_not_called()

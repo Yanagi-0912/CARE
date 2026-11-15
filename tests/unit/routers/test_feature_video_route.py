@@ -5,10 +5,24 @@ tests/unit/resources/test_feature_videos.py 守門）。
 
 from fastapi.testclient import TestClient
 
+from app.i18n import t
 from app.main import app
 from app.services.line_messaging import feature_videos
 
 client = TestClient(app)
+
+
+def test_catalog_links_to_each_localized_video():
+    url = f"{feature_videos.URL_PATH}/ja"
+    response = client.get(url)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert t("feature_video.catalog_title", "ja") in response.text
+    for section in feature_videos.SECTION_KEYS:
+        assert f'href="{url}/{section}.mp4"' in response.text
+        assert t(f"welcome.section.{section}.title", "ja") in response.text
+    assert client.get(f"{feature_videos.URL_PATH}/unknown").status_code == 404
 
 
 def test_serves_a_committed_video():

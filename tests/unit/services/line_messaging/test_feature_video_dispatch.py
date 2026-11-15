@@ -4,11 +4,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from linebot.v3.webhooks import DeliveryContext, FollowDetail, FollowEvent, UserSource
+from linebot.v3.webhooks import (
+    DeliveryContext,
+    FollowDetail,
+    FollowEvent,
+    MessageEvent,
+    TextMessageContent,
+    UserSource,
+)
 
 from app.i18n import t
 from app.services.line_messaging.dispatcher.dispatcher import LineEventDispatcher
-from app.services.line_messaging.flex.welcome_flex import feature_video_postback
+from app.services.line_messaging.flex.welcome_flex import (
+    feature_section_postback,
+    feature_video_postback,
+)
 
 BASE = "https://care.example.com"
 
@@ -16,7 +26,11 @@ BASE = "https://care.example.com"
 def _dispatcher(*, public_base_url=BASE):
     message_handler = MagicMock()
     message_handler._user_profile_service = None
-    replier = MagicMock(reply=AsyncMock(), reply_flex=AsyncMock(return_value=True))
+    replier = MagicMock(
+        reply=AsyncMock(),
+        reply_flex=AsyncMock(return_value=True),
+        reply_messages=AsyncMock(return_value=True),
+    )
     dispatcher = LineEventDispatcher(
         message_handler=message_handler,
         media_handler=MagicMock(),
@@ -83,21 +97,45 @@ def _postback_actions(flex_message) -> list[dict]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("public_base_url", "buttons"), [(BASE, 6), ("", 0)])
-async def test_welcome_card_shows_video_buttons_only_with_a_public_base_url(public_base_url, buttons):
+@pytest.mark.parametrize("public_base_url", [BASE, ""])
+async def test_feature_section_shows_video_button_only_with_a_public_base_url(public_base_url):
     dispatcher, replier = _dispatcher(public_base_url=public_base_url)
-
-    await dispatcher.handle(
-        FollowEvent(
-            timestamp=1000,
-            mode="active",
-            webhookEventId="01HZTEST000000000000000003",
-            deliveryContext=DeliveryContext(isRedelivery=False),
-            replyToken="follow_token",
-            source=UserSource(type="user", userId="U_NEW"),
-            follow=FollowDetail(isUnblocked=False),
-        )
-    )
+    await _press(dispatcher, feature_section_postback("media"), {"settings": {"language": "vi"}})
 
     card = replier.reply_flex.await_args.kwargs["flex_message"]
-    assert len(_postback_actions(card)) == buttons
+    assert card.alt_text == t("welcome.section.media.title", "vi")
+    actions = _postback_actions(card)
+    assert [action["data"] for action in actions] == (
+        [feature_video_postback("media")] if public_base_url else []
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type", ["follow", "message"])
+async def test_guide_sends_a_standalone_catalog_link_with_quick_replies(event_type):
+    dispatcher, replier = _dispatcher()
+    event_args = dict(
+        timestamp=1000,
+        mode="active",
+        webhookEventId="01HZTEST000000000000000003",
+        deliveryContext=DeliveryContext(isRedelivery=False),
+        replyToken="token",
+        source=UserSource(type="user", userId="U_NEW"),
+    )
+    event = (
+        FollowEvent(**event_args, follow=FollowDetail(isUnblocked=False))
+        if event_type == "follow"
+        else MessageEvent(
+            **event_args, message=TextMessageContent(id="M1", text="功能說明", quoteToken="q")
+        )
+    )
+    await dispatcher.handle(event)
+
+    replier.reply_messages.assert_awaited_once()
+    kwargs = replier.reply_messages.await_args.kwargs
+    assert kwargs["reply_token"] == "token"
+    card, link = kwargs["messages"]
+    assert card.to_dict()["contents"]["type"] == "bubble"
+    assert link.type == "text"
+    assert link.text.splitlines()[-1] == f"{BASE}/api/feature-videos/zh-TW"
+    assert [item.action.type for item in link.quick_reply.items] == ["camera", "cameraRoll", "message"]

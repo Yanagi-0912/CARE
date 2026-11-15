@@ -1,11 +1,10 @@
 """功能說明卡的操作示範影片：檔案放哪裡、對外網址怎麼組。
 
 影片由 scripts/feature_videos/render_feature_videos.py 產生，每種語言、每一頁功能各一支 mp4，
-外加一張預覽圖（影片最後一格）。歡迎卡每頁的「看操作示範」按鈕送 postback，
+外加一張預覽圖（影片最後一格）。分類卡的「看操作示範」按鈕送 postback，
 dispatcher 再回一則帶影片的 Flex（見 flex/feature_video_flex.py）。
 
-影片不能直接放進歡迎卡：LINE 規定含影片的 bubble 不能是輪播的一頁
-（https://developers.line.biz/en/docs/messaging-api/create-flex-message-including-video/）。
+歡迎索引另附一條普通 HTTPS 網址，讓電腦版使用者也能從瀏覽器選片播放。
 
 掛在 /api 底下是因為 ingress 已經把 /api 整段導到 backend；另開一個前綴就得
 同時改 CARE-infra 的 ingress，漏改的話會落到前端的 / 規則、拿到 index.html，
@@ -46,10 +45,14 @@ def preview_url(base_url: str, language: str | None, section: str) -> str:
     return _url(base_url, language, section, PREVIEW_EXT)
 
 
+def catalog_url(base_url: str, language: str | None) -> str:
+    lang = normalize_user_language(language)
+    return f"{base_url.strip().rstrip('/')}{URL_PATH}/{lang}"
+
+
 def _url(base_url: str, language: str | None, section: str, ext: str) -> str:
     # 選台語的使用者文字是 zh-TW，影片也用 zh-TW 那一份。
-    lang = normalize_user_language(language)
-    return f"{base_url.strip().rstrip('/')}{URL_PATH}/{lang}/{section}.{ext}"
+    return f"{catalog_url(base_url, language)}/{section}.{ext}"
 
 
 def is_known(language: str, section: str) -> bool:

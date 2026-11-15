@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 from urllib.parse import parse_qs
 
+from linebot.v3.messaging import TextMessage
 from linebot.v3.webhooks import (
     AudioMessageContent,
     FileMessageContent,
@@ -56,7 +57,9 @@ from app.services.line_messaging.flex.medication_report_flex import (
 )
 from app.services.line_messaging.flex.feature_video_flex import build_feature_video_flex
 from app.services.line_messaging.flex.welcome_flex import (
+    FEATURE_SECTION_ACTION,
     FEATURE_VIDEO_ACTION,
+    build_feature_section_flex,
     build_welcome_flex,
 )
 from app.services.line_messaging import feature_videos
@@ -169,8 +172,7 @@ class LineEventDispatcher:
         # 語言；liff_url 為空時卡片省略填資料按鈕。
         self._line_language_service = line_language_service
         self._liff_url = liff_url
-        # 歡迎卡的示範影片要由 LINE 伺服器來抓，網址用這個組；空字串時卡片不放
-        # 「看操作示範」按鈕。
+        # 影片清單與媒體使用公開網址。空字串時省略影片入口。
         self._public_base_url = public_base_url
         self._set_following = set_following
         # 在聊天室錄看診的按鈕（開始、徵詢同意、取消）。未設定時只記 log。
@@ -373,6 +375,22 @@ class LineEventDispatcher:
 
         params = parse_qs(postback_data)
         action = params.get("action", [""])[0]
+
+        if action == FEATURE_SECTION_ACTION:
+            section = params.get("section", [""])[0]
+            if section in feature_videos.SECTION_KEYS:
+                language, font_size = await self._card_preferences(user_id, user_profile)
+                await self._replier.reply_flex(
+                    reply_token=reply_token,
+                    user_id=user_id,
+                    flex_message=build_feature_section_flex(
+                        section,
+                        language=language,
+                        font_size=font_size,
+                        with_videos=bool(self._public_base_url),
+                    ),
+                )
+            return
 
         if action == FEATURE_VIDEO_ACTION:
             await self._reply_feature_video(
@@ -772,16 +790,7 @@ class LineEventDispatcher:
         await self._mark_following(user_id, True)
         try:
             language, font_size = await self._welcome_preferences(user_id)
-            await self._replier.reply_flex(
-                reply_token=event.reply_token,
-                flex_message=build_welcome_flex(
-                    self._liff_url,
-                    language=language,
-                    font_size=font_size,
-                    with_videos=bool(self._public_base_url),
-                ),
-                user_id=user_id,
-            )
+            await self._send_feature_guide(event.reply_token, user_id, language, font_size)
         except Exception:
             logger.exception("Failed to send welcome card")
 
@@ -794,22 +803,32 @@ class LineEventDispatcher:
         """
         user_id = getattr(event.source, "user_id", "")
         language, font_size = await self._card_preferences(user_id, user_profile)
-        ok = await self._replier.reply_flex(
-            reply_token=event.reply_token,
-            flex_message=build_welcome_flex(
-                self._liff_url,
-                language=language,
-                font_size=font_size,
-                with_videos=bool(self._public_base_url),
-            ),
-            user_id=user_id,
-        )
+        ok = await self._send_feature_guide(event.reply_token, user_id, language, font_size)
         log_stage(logger, "feature_guide", ok=ok)
+
+    async def _send_feature_guide(
+        self, reply_token: str, user_id: str, language: str, font_size: str
+    ) -> bool:
+        card = build_welcome_flex(self._liff_url, language=language, font_size=font_size)
+        if not self._public_base_url:
+            return await self._replier.reply_flex(
+                reply_token=reply_token, flex_message=card, user_id=user_id
+            )
+
+        title = t("feature_video.catalog_title", language)
+        url = feature_videos.catalog_url(self._public_base_url, language)
+        # 獨立文字訊息可直接點連結，即使桌面版沒有繪製 Flex。
+        # 快速回覆放最後一則，LINE 才會顯示在聊天室底部。
+        link = TextMessage(text=f"{title}\n{url}", quickReply=card.quick_reply)
+        card.quick_reply = None
+        return await self._replier.reply_messages(
+            reply_token=reply_token, user_id=user_id, messages=[card, link], language=language
+        )
 
     async def _reply_feature_video(
         self, reply_token: str, user_id: str, section: str, user_profile
     ) -> None:
-        """歡迎卡某一頁的「看操作示範」：回那一頁的示範影片。"""
+        """點選分類卡的「看操作示範」後，回覆該分類的影片。"""
         if not self._public_base_url or section not in feature_videos.SECTION_KEYS:
             # 按鈕只在有 PUBLIC_BASE_URL 時才出現；走到這裡多半是舊卡片或被改過的 data。
             logger.warning("feature_video postback 無法處理 section=%s", section)

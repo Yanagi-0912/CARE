@@ -1,6 +1,7 @@
 from app.tools.claim_tools import is_claim_tool_configured, verify_claim
 from app.tools.family_directory_tools import get_family_directory
 from app.tools.knowledge_report_tools import submit_knowledge_report
+from app.tools.long_term_care_tools import get_long_term_care_guide
 from app.tools.medical_tools import (
     find_nearby_facilities_by_department,
     find_nearby_hospitals,
@@ -31,6 +32,7 @@ def get_all_tools(include_rag_tool: bool = True) -> list:
         request_location_quick_reply,
         submit_knowledge_report,
         open_official_site,
+        get_long_term_care_guide,
         # 分享 CARE 給朋友、邀請家人。跟知識庫無關，同樣不隨 include_rag_tool 開關。
         share_care,
         # 與院所搜尋同屬醫療工具，不隨 include_rag_tool 開關——「我肚子痛要掛

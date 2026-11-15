@@ -719,6 +719,16 @@ def _abandon_task(task: "asyncio.Task | None") -> None:
     task.exception()
 
 
+_CARE_SERVICE = re.compile(
+    r"長照|居家服務|居服|喘息服務|輔具補助|1966|出院.{0,30}(?:洗澡|穿衣|如廁|照顧|接手|準備小組)"
+    r"|long[- ]term care|respite care|home care",
+    re.IGNORECASE,
+)
+_CARE_APPLICATION = re.compile(
+    r"申請|出院|聯絡|怎麼辦|怎麼找|找誰|窗口|apply|discharge|contact", re.IGNORECASE
+)
+
+
 def _can_send_original_text_to_rag(state: State, tool_names: list[str], user_text: str) -> bool:
     """不經模型、直接把使用者原句送 `get_rag_answer`，在決定性規則上是否站得住。
 
@@ -736,6 +746,12 @@ def _can_send_original_text_to_rag(state: State, tool_names: list[str], user_tex
         and not _is_nearby_facility_intent(user_text)
         and not _is_named_facility_lookup(user_text)
         and not _is_official_site_intent(user_text)
+        # 長照申請先交給 agent 選官方導引工具，複合問題仍可以一併查用藥或知識庫。
+        and not (
+            "get_long_term_care_guide" in tool_names
+            and _CARE_SERVICE.search(user_text)
+            and _CARE_APPLICATION.search(user_text)
+        )
         and not _is_media_extracted_content(user_text)
         and not _is_uploaded_document_question(user_text)
     )

@@ -74,6 +74,9 @@ from app.services.consultation.scheduler import (
 from app.services.rag.user_document_store import ensure_user_docs_indexes_on_startup
 
 from app.routers.users.family_tree import router as family_tree_router
+from app.routers.users.long_term_care import router as long_term_care_router
+from app.services.long_term_care.scheduler import CareTaskScheduler
+from app.services.long_term_care.tasks import CareTaskRepository
 from app.routers.users.health import router as health_router
 from app.routers.users.knowledge_reports import router as knowledge_reports_router
 from app.routers.users.medical import router as medical_router
@@ -144,6 +147,7 @@ async def lifespan(app: FastAPI):
     await MedicationLogRepository.ensure_indexes()
     # 掛號提醒三組查詢的索引（列表、三個推播階段、當日結束的掃描）。
     await get_appointment_repository().ensure_indexes()
+    await ensure_indexes_or_log("long_term_care_tasks", CareTaskRepository().ensure_indexes)
     # 藥袋辨識草稿的 TTL 索引：草稿以 PRESCRIPTION_DRAFT_TTL_MINUTES 為存活
     # 時間，交由資料庫自動清除，應用端不需要另外排程刪除。
     await PrescriptionDraftRepository.ensure_indexes()
@@ -222,6 +226,7 @@ async def lifespan(app: FastAPI):
     scheduler = None
     medication_scheduler = None
     appointment_scheduler = None
+    care_task_scheduler = None
     news_index_scheduler = None
     news_push_scheduler = None
     lost_location_scheduler = None
@@ -247,6 +252,10 @@ async def lifespan(app: FastAPI):
         # 掛號提醒（T-1h／T+0／T+30、當日結束標記 missed）。與用藥共用排程骨架，
         # 但各自一個 task、各自一個心跳——一邊卡住不該拖著另一邊。
         appointment_scheduler = start_appointment_scheduler(enabled=True)
+        care_task_scheduler = CareTaskScheduler(
+            get_line_replier(), get_user_profile_service(), get_family_authorization_service()
+        )
+        care_task_scheduler.start()
 
         # 每日醫療消息卡。索引與推播是兩支獨立的排程：成本模型不同（前者是
         # O(不重複藥數)、後者是 O(使用者數)），失敗模式也不同——政府站台逾時
@@ -288,6 +297,8 @@ async def lifespan(app: FastAPI):
             await medication_scheduler.stop()
         if appointment_scheduler is not None:
             await appointment_scheduler.stop()
+        if care_task_scheduler is not None:
+            await care_task_scheduler.stop()
         if news_index_scheduler is not None:
             await news_index_scheduler.stop()
         if news_push_scheduler is not None:
@@ -340,6 +351,7 @@ app.include_router(family_tree_router, prefix="/api/family", tags=["Family Tree"
 app.include_router(medications_router, prefix="/api/medications", tags=["Medications"])
 app.include_router(health_router, prefix="/api/health", tags=["Health"])
 app.include_router(appointments_router, prefix="/api/appointments", tags=["Appointments"])
+app.include_router(long_term_care_router, prefix="/api/long-term-care", tags=["Long-term care"])
 app.include_router(lost_router, prefix="/api/lost", tags=["Lost Location"])
 app.include_router(
     clinic_transcripts_router, prefix="/api/clinic-visits", tags=["Clinic Visits"]

@@ -41,6 +41,7 @@ from app.tools.registry import get_all_tools
 logger = logging.getLogger(__name__)
 
 _RAG_TOOL_NAME = "get_rag_answer"
+_CARE_GUIDE_TOOL_NAME = "get_long_term_care_guide"
 _SYMPTOM_TOOL_NAME = "suggest_department_for_symptom"
 
 
@@ -142,6 +143,8 @@ def _route_after_tools(state: State) -> str:
     直通看不到——送出的是 RAG 工具針對單一 query 寫的答案。
     """
     tool_messages = _trailing_tool_messages(state.get("messages") or [])
+    if _is_lone_success(tool_messages, _CARE_GUIDE_TOOL_NAME):
+        return "care_guide_direct"
     if _is_lone_success(tool_messages, _SYMPTOM_TOOL_NAME):
         return "symptom_direct"
     if _is_lone_success(tool_messages, FAMILY_DIRECTORY_TOOL_NAME):
@@ -303,6 +306,12 @@ def _family_directory_direct_reply_node(state: State) -> dict:
     tool_messages = _trailing_tool_messages(state.get("messages") or [])
     answer = content_to_text(tool_messages[-1].content).strip()
     log_stage(logger, "family_directory_direct_reply", chars=len(answer))
+    return {"messages": [AIMessage(content=answer)]}
+
+
+def _care_guide_direct_reply_node(state: State) -> dict:
+    tool_messages = _trailing_tool_messages(state.get("messages") or [])
+    answer = content_to_text(tool_messages[-1].content).strip()
     return {"messages": [AIMessage(content=answer)]}
 
 
@@ -550,6 +559,7 @@ class Agent:
         builder.add_node("medication_direct", _medication_direct_reply_node)
         builder.add_node("family_directory_direct", _family_directory_direct_reply_node)
         builder.add_node("symptom_direct", _symptom_direct_reply_node)
+        builder.add_node("care_guide_direct", _care_guide_direct_reply_node)
         builder.add_node(
             "medication_question_direct", _medication_question_direct_reply_node
         )
@@ -579,6 +589,7 @@ class Agent:
                 "medication_direct": "medication_direct",
                 "family_directory_direct": "family_directory_direct",
                 "symptom_direct": "symptom_direct",
+                "care_guide_direct": "care_guide_direct",
                 "medication_question_direct": "medication_question_direct",
                 "medication_report_direct": "medication_report_direct",
                 "agent": "agent",
@@ -589,6 +600,7 @@ class Agent:
         builder.add_edge("medication_direct", END)
         builder.add_edge("family_directory_direct", END)
         builder.add_edge("symptom_direct", END)
+        builder.add_edge("care_guide_direct", END)
         builder.add_edge("medication_question_direct", END)
         builder.add_edge("medication_report_direct", END)
 

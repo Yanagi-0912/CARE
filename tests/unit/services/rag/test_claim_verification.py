@@ -1041,3 +1041,13 @@ async def test_退回原始片段時同樣清掉網址():
 
     assert "http" not in result.related_info
     assert "每週曬太陽 3-4 次" in result.related_info
+
+
+def test_related_info_question_frames_claim_as_question():
+    """相關衛教要以「這是真的嗎」交給 RAG，否則說法原文會被當成主題照答。"""
+    from app.services.rag.claim_verification.service import related_info_question
+
+    question = related_info_question("用吹風機吹脖子可以治感冒")
+
+    assert "「用吹風機吹脖子可以治感冒」" in question
+    assert question.endswith("是真的嗎？")

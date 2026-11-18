@@ -100,3 +100,36 @@ def test_length_limit_leaves_headroom_below_card_capacity():
     from app.services.rag.answer_prompts import ANSWER_MAX_CHARS
 
     assert 400 <= ANSWER_MAX_CHARS <= 500
+
+
+# --- 安全補充與共識（2026-11-18 回答正確性評測）---------------------------
+
+
+@pytest.mark.parametrize("builder", [build_rag_prompt, build_web_prompt])
+def test_answer_prompts_require_care_seeking_even_when_context_lacks_it(builder):
+    """資料沒寫就醫時機時，回答也要依共識補上，而不是寫「資料未提及」。"""
+    text = builder("zh-TW").format_messages(question="q", context="c")[0].content
+
+    assert "安全補充" in text
+    assert "多快就醫" in text
+    assert "119" in text
+    assert "不要寫「資料未提及」" in text
+    # 補充範圍要有邊界，否則等於取消了「只寫內容支持的敘述」
+    assert "不可自行補上劑量、數字、療效或治療方式" in text
+    # 舊規則要模型列出資料缺什麼，正是「資料未提及…」的來源
+    assert "說明哪些資料沒有提到" not in text
+
+
+@pytest.mark.parametrize("builder", [build_rag_prompt, build_web_prompt])
+def test_answer_prompts_forbid_endorsing_non_consensus_claims(builder):
+    text = builder("zh-TW").format_messages(question="q", context="c")[0].content
+
+    assert "醫學共識" in text
+    assert "不要寫成建議或事實" in text
+
+
+def test_rag_prompt_exempts_only_safety_supplement_from_citation_rule():
+    text = build_rag_prompt("zh-TW").format_messages(question="q", context="c")[0].content
+
+    assert "每一項資訊都必須標上來源編號（「安全補充」那一條除外）" in text
+    assert "沒有任何一段內容支持的敘述，不要寫入回答（「安全補充」那一條除外）" in text

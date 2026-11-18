@@ -157,7 +157,10 @@ from app.services.rag.claim_verification.identity import GeminiClaimIdentityVeri
 from app.services.rag.claim_verification.identity_jev import JevClaimIdentityVerifier
 from app.services.rag.claim_verification.matcher import PgVectorClaimMatcher
 from app.services.rag.claim_verification.normalizer import GeminiClaimNormalizer
-from app.services.rag.claim_verification.service import ClaimVerificationService
+from app.services.rag.claim_verification.service import (
+    ClaimVerificationService,
+    related_info_question,
+)
 from app.services.rag.cohere_reranker import CohereReranker, VectorScoreReranker
 from app.services.rag.firecrawl_client import FirecrawlClient
 from app.services.rag.ingest_service import IngestService
@@ -636,7 +639,7 @@ if settings.CLAIM_VERIFICATION_ENABLED:
         代價是這張卡要多等一次 RAG（知識庫路徑線上中位數約 8 秒）。查無資料
         （`is_rag_fail`）就回空字串，讓上游退回原始片段。
         """
-        answer = await _rag_answer_service.answer(claim)
+        answer = await _rag_answer_service.answer(related_info_question(claim))
         if is_rag_fail(answer):
             return "", ()
         text = strip_sources_section(strip_rag_prefix(answer)).strip()

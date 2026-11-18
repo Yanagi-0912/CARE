@@ -127,6 +127,18 @@ class RelatedInfoRetriever(Protocol):
     async def ainvoke(self, query: str) -> list[Document]: ...
 
 
+def related_info_question(claim: str) -> str:
+    """把待查證的說法包成「這是真的嗎」再交給 RAG 生成相關衛教。
+
+    2026-11-18 回答正確性評測：原本直接把說法原文（「用吹風機吹脖子可以治
+    感冒」）丟給 RAG，模型把它當成要回答的主題，網搜抓到一篇醫院網頁寫
+    「吹後頸有助加速痊癒」就照寫成建議；卡片標題是「證據不足」，內容卻在
+    教人照做。包成疑問句後，answer_prompts 裡「使用者問某個說法是不是真的」
+    那條規則才會生效：說明內容提到什麼、指出沒有證據支持。
+    """
+    return f"有人說「{claim}」，這個說法是真的嗎？"
+
+
 def _checked_claim(match: ClaimMatch) -> str:
     """同一性驗證要比對的「查核報告的主張」：title 與 claim 都給，而非只信任
     claim 欄位（I3 finding）。design.md 決策 8 已用實測否定 claim 的可靠度：

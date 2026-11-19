@@ -75,6 +75,14 @@ class SymptomPatientCase(BaseModel):
         default="",
         description="使用者針對這位看診者明確點名的部定專科",
     )
+    main_symptom: str = Field(
+        default="",
+        description=(
+            "用 symptom 裡的字寫出最主要的一個不適，短詞，要包含身體部位"
+            "（例如「胸口抽痛」而不是只寫「抽痛」）；可以把原文中分開的字詞接起來，"
+            "但不可加入原文沒有的字、不可改寫成病名或推測原因；symptom 只有一個不適時留空"
+        ),
+    )
 
 _symptom_department_service = None
 _patient_context_service = None
@@ -188,6 +196,7 @@ async def suggest_department_for_symptom(
         case.symptom,
         patient_context=patient_context,
         requested_department=case.requested_department,
+        main_symptom=case.main_symptom,
     )
     logger.info(
         f"{LOGGER_HEADER_TEXT} kind=%s term=%r patient_kind=%s age_source=%s "

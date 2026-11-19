@@ -76,6 +76,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Sequence
@@ -115,6 +116,33 @@ DEFAULT_TIMEOUT_SECONDS = 8.0
 # LLM 無法判斷時，本地機率達到這個值就視為緊急。0.5 是邏輯回歸本身的決策邊界，
 # 不另外調：這條路徑只在 LLM 中斷時才走，沒有真實流量可以校準它。
 LOCAL_FALLBACK_CUTOFF = 0.5
+
+# 逾時之後繼續等 LLM 的上限（從送出算起）。
+#
+# 2026-11-19 實測：判緊急的呼叫比判不緊急慢。並行 8、沒有其他負載時，判緊急 236 次
+# 中位 4.8 秒、p90 8.9 秒，12% 超過 8 秒；判不緊急中位 3.8 秒。完整流程評測裡，
+# 「中風徵兆兩週」「吃抗凝血藥撞到頭」「噎到」「切到手指血流不止」沒出紅卡的每一次，
+# 都是撞到 8 秒逾時，落回本地機率（0.006～0.23）判成不緊急；單獨重跑判斷器 4 次
+# 全判緊急。逾時當下照舊先回本地判定、不讓使用者多等，LLM 晚到而且判緊急時，交給
+# LINE handler 補送紅卡並通報家人（見 set_late_emergency_handler）。
+# 同一份實測最慢的單次是 19.1 秒；30 秒留了餘裕，再晚就算紅卡送到也已經離訊息太久。
+LATE_VERDICT_MAX_SECONDS = 30.0
+
+LateEmergencyHandler = Callable[["UrgencyVerdict"], Awaitable[None]]
+
+# 由 LINE handler 每則訊息設定：它才有 user_id、推播與家人通報。判斷器只負責在
+# 逾時後把晚到的緊急判定交出去。沒設定時（排程、測試、走失流程）逾時行為與以前相同。
+_late_emergency_handler: ContextVar[LateEmergencyHandler | None] = ContextVar(
+    "late_emergency_handler", default=None
+)
+
+
+def set_late_emergency_handler(handler: LateEmergencyHandler | None) -> Token:
+    return _late_emergency_handler.set(handler)
+
+
+def reset_late_emergency_handler(token: Token) -> None:
+    _late_emergency_handler.reset(token)
 
 
 # 全形數字 → 半形。re 的 \D 在 Unicode 模式下不會濾掉全形數字（它們屬於 Nd
@@ -397,6 +425,7 @@ class UrgencyClassifier:
         invoke: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         local: LocalGuardrailClassifier | None = None,
+        late_max_seconds: float = LATE_VERDICT_MAX_SECONDS,
     ) -> None:
         # invoke 可注入，測試才能在不打 API 的情況下驗證判斷結果的處置。
         self._gemini = gemini_service
@@ -404,6 +433,9 @@ class UrgencyClassifier:
         self._timeout = timeout_seconds
         # 本地模型不在時（載入失敗、或測試沒給），行為與純 LLM 版完全相同。
         self._local = local
+        self._late_max = late_max_seconds
+        # 背景任務要有人持有，否則可能在完成前被回收。
+        self._late_tasks: set[asyncio.Task] = set()
 
     async def classify(self, text: str, *, language: str = "繁體中文") -> UrgencyVerdict:
         cleaned = (text or "").strip()
@@ -437,18 +469,61 @@ class UrgencyClassifier:
             context_end=CONTEXT_END,
             text=wrap_context(cleaned),
         )
+        # 不用 wait_for：它逾時會取消呼叫，晚到的判定就拿不到了。
+        call = asyncio.ensure_future(self._call(prompt, _SCHEMA))
         try:
-            raw = await asyncio.wait_for(
-                self._call(prompt, _SCHEMA), timeout=self._timeout
-            )
-        except asyncio.TimeoutError:
+            done, _ = await asyncio.wait({call}, timeout=self._timeout)
+        except BaseException:
+            # 外層取消（agent 總逾時）時，沒人會再等這個呼叫。
+            call.cancel()
+            raise
+        if not done:
             logger.warning(f"{LOGGER_HEADER_TEXT} 判斷逾時（%.1fs）", self._timeout)
-            return self._when_llm_unavailable(probability, recognized)
+            fallback = self._when_llm_unavailable(probability, recognized)
+            self._follow_late_verdict(call, fallback)
+            return fallback
+        try:
+            raw = call.result()
         except Exception:  # noqa: BLE001
             logger.error(f"{LOGGER_HEADER_TEXT} 判斷失敗", exc_info=True)
             return self._when_llm_unavailable(probability, recognized)
 
         return self._to_verdict(raw)
+
+    def _follow_late_verdict(self, call: asyncio.Future, fallback: UrgencyVerdict) -> None:
+        """逾時後在背景等 LLM；晚到而且判緊急時交給 handler 補送紅卡。"""
+        handler = _late_emergency_handler.get()
+        if fallback.is_emergency or handler is None:
+            # 本地已判緊急（紅卡照常送出），或沒有人能補送：不必再等。
+            call.cancel()
+            return
+        remaining = max(self._late_max - self._timeout, 0.0)
+
+        async def _wait() -> None:
+            try:
+                raw = await asyncio.wait_for(call, timeout=remaining)
+            except asyncio.TimeoutError:
+                log_stage(logger, "urgency_late", outcome="timeout")
+                return
+            except Exception:  # noqa: BLE001 - 背景旁路，例外不得逸散
+                log_stage(logger, "urgency_late", outcome="error")
+                return
+            verdict = self._to_verdict(raw)
+            log_stage(
+                logger,
+                "urgency_late",
+                outcome="emergency" if verdict.is_emergency else "none",
+            )
+            if not verdict.is_emergency:
+                return
+            try:
+                await handler(verdict)
+            except Exception:  # noqa: BLE001 - 背景旁路，例外不得逸散
+                logger.exception(f"{LOGGER_HEADER_TEXT} 晚到的緊急判定補送失敗")
+
+        task = asyncio.create_task(_wait())
+        self._late_tasks.add(task)
+        task.add_done_callback(self._late_tasks.discard)
 
     async def identify_affected(
         self,

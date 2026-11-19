@@ -131,3 +131,107 @@ def test_every_subgroup_is_a_registrable_clinic_name(table):
 )
 def test_reviewed_candidate_order(table, term, expected):
     assert [c.canonical for c in table.lookup(term).candidates] == expected
+
+
+# ---------------------------------------------------------------- 主要症狀
+
+
+class RecordingResolver:
+    """依對照字典回傳條目，並記下被問過哪些說法。"""
+
+    def __init__(self, mapping: dict[str, str]) -> None:
+        self._mapping = mapping
+        self.calls: list[str] = []
+
+    async def resolve(self, text: str) -> str | None:
+        self.calls.append(text)
+        return self._mapping.get(text)
+
+
+_NARRATIVE = "頭很痛，已經痛了三天，晚上也睡不好，有在吃血壓藥"
+
+
+def _service(table, mapping):
+    from app.services.medical.symptom_classification.symptom_department_service import (
+        SymptomDepartmentService,
+    )
+
+    resolver = RecordingResolver(mapping)
+    return SymptomDepartmentService(table=table, normalizer=resolver), resolver
+
+
+@pytest.mark.asyncio
+async def test_main_symptom_is_matched_before_the_full_narrative(table):
+    """整段敘述含好幾件事，正規化層會回 UNKNOWN 走保底；先比對主要症狀才對得到條目。"""
+    service, resolver = _service(table, {"頭很痛": "頭痛"})
+
+    result = await service.suggest(_NARRATIVE, main_symptom="頭很痛")
+
+    assert resolver.calls == ["頭很痛"]
+    assert result.matched_term == "頭痛"
+    assert result.user_input == _NARRATIVE
+
+
+@pytest.mark.asyncio
+async def test_falls_back_to_full_narrative_when_main_symptom_has_no_match(table):
+    service, resolver = _service(table, {_NARRATIVE: "頭痛"})
+
+    result = await service.suggest(_NARRATIVE, main_symptom="頭很痛")
+
+    assert resolver.calls == ["頭很痛", _NARRATIVE]
+    assert result.matched_term == "頭痛"
+
+
+@pytest.mark.asyncio
+async def test_main_symptom_not_quoted_from_the_narrative_is_ignored(table):
+    """主要症狀必須照原文摘錄；模型改寫成病名（原文沒有的字）時不採用，避免由模型推測病因。"""
+    service, resolver = _service(table, {"偏頭痛": "頭痛"})
+
+    await service.suggest(_NARRATIVE, main_symptom="偏頭痛")
+
+    assert resolver.calls == [_NARRATIVE]
+
+
+@pytest.mark.asyncio
+async def test_main_symptom_may_join_separated_words_from_the_narrative(table):
+    """身體部位與不適常被其他字隔開（「胸口這幾天一直抽痛」），摘錄接起來仍算原文用字。"""
+    narrative = "胸口這幾天一直抽痛，刺刺的，我有糖尿病"
+    service, resolver = _service(table, {"胸口抽痛": "胸痛"})
+
+    result = await service.suggest(narrative, main_symptom="胸口抽痛")
+
+    assert resolver.calls == ["胸口抽痛"]
+    assert result.matched_term == "胸痛"
+
+
+@pytest.mark.asyncio
+async def test_english_main_symptom_must_reuse_whole_words(table):
+    """拉丁字母的語言以整個字比對；逐字母比對會讓任何英文詞都過關。"""
+    narrative = "my mom has a sharp pain in her chest when climbing stairs"
+    service, resolver = _service(table, {"chest pain": "胸痛", "angina": "胸痛"})
+
+    await service.suggest(narrative, main_symptom="angina")
+    assert resolver.calls == [narrative]
+
+    resolver.calls.clear()
+    await service.suggest(narrative, main_symptom="chest pain")
+    assert resolver.calls == ["chest pain"]
+
+
+@pytest.mark.asyncio
+async def test_main_symptom_quote_check_ignores_spacing_and_punctuation(table):
+    service, resolver = _service(table, {"頭很痛。": "頭痛"})
+
+    result = await service.suggest(_NARRATIVE, main_symptom="頭很痛。")
+
+    assert resolver.calls == ["頭很痛。"]
+    assert result.matched_term == "頭痛"
+
+
+@pytest.mark.asyncio
+async def test_main_symptom_equal_to_symptom_is_resolved_once(table):
+    service, resolver = _service(table, {})
+
+    await service.suggest("頭痛", main_symptom="頭痛")
+
+    assert resolver.calls == ["頭痛"]

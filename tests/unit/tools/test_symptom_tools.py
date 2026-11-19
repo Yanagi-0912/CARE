@@ -31,11 +31,15 @@ class StubService:
         self.calls: list[str] = []
         self.contexts: list[PatientContext] = []
         self.requested_departments: list[str] = []
+        self.main_symptoms: list[str] = []
 
-    async def suggest(self, text, *, patient_context, requested_department=""):
+    async def suggest(
+        self, text, *, patient_context, requested_department="", main_symptom=""
+    ):
         self.calls.append(text)
         self.contexts.append(patient_context)
         self.requested_departments.append(requested_department)
+        self.main_symptoms.append(main_symptom)
         return self._result
 
 
@@ -174,6 +178,20 @@ async def test_explicit_department_is_forwarded_separately_from_symptom_text():
 
     assert departments.calls == ["肚子痛"]
     assert departments.requested_departments == ["婦產科"]
+
+
+@pytest.mark.asyncio
+async def test_main_symptom_is_forwarded_alongside_full_symptom_text():
+    """主要症狀只是比對用的焦點；完整原文照樣傳下去，兒科與婦產科判斷仍看原文。"""
+    departments = StubService(_suggestion("內科"))
+    _configure(departments)
+
+    await suggest_department_for_symptom.ainvoke(
+        _case("肚子絞痛，拉了兩天，昨天有吃海鮮", main_symptom="肚子絞痛")
+    )
+
+    assert departments.calls == ["肚子絞痛，拉了兩天，昨天有吃海鮮"]
+    assert departments.main_symptoms == ["肚子絞痛"]
 
 
 @pytest.mark.asyncio
@@ -364,6 +382,7 @@ def test_tool_schema_exposes_only_structured_patient_clues():
         "age",
         "gender",
         "requested_department",
+        "main_symptom",
     }
     assert case_schema["required"] == ["symptom"]
     relationship_schema = case_schema["properties"]["relationship"]

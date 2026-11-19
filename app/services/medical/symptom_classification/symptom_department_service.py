@@ -150,6 +150,50 @@ _REPRODUCTIVE_SUBSTRING_TERMS = tuple(
 )
 
 
+# 主要症狀（main_symptom）是 agent 從症狀原文摘出的一小段，用來先比對。
+#
+# 2026-11-18 回答正確性評測（golden blind 169 題）裡走科別卡的 6 題，有 3 題拿到
+# 保底：工具收到的是整段敘述（「胸口悶悶的，特別是爬樓梯就喘，坐下來休息一下又
+# 好了，她有高血壓在吃藥」），正規化層對「同時提到多個症狀」依規則回 UNKNOWN，
+# 超過 60 字的則直接略過。對照表其實有「胸悶」（9 家醫院收錄）、「打鼾」（8 家）
+# 這些條目，只是整段話對不上。
+#
+# 只採用原文用字：模型若加入原文沒有的字（多半是改寫成病名，如「心絞痛」），就等於
+# 由模型推測病因、再拿病名查表，違反決策 5「正規化只做同義映射」的精神。
+#
+# 檢查以「字」為單位，不要求是原文中連續的一段。2026-11-19 實測（合成 40 題＋golden
+# 6 題）要求連續時，模型為了照抄常只摘到「癢得受不了」「抽痛一下、刺刺的」這種沒有
+# 身體部位的片段，對不到條目，46 題仍有 15 題保底；身體部位與不適在原文裡常被別的字
+# 隔開（「胸口這幾天一直抽痛」）。中日泰文逐字比對；拉丁字母的語言（英文、印尼文、
+# 越南文）以整個字比對，逐字母比對會讓任何英文詞都過關。空白與標點不計。
+_LATIN_WORD = re.compile(r"[0-9a-zÀ-ɏḀ-ỿ]+")
+
+
+def _quote_units(text: str) -> tuple[set[str], set[str]]:
+    """（拉丁字母的整字, 其他文字的單字）。"""
+    lowered = (text or "").casefold()
+    words = set(_LATIN_WORD.findall(lowered))
+    chars = {c for c in _LATIN_WORD.sub(" ", lowered) if c.isalnum()}
+    return words, chars
+
+
+def _usable_main_symptom(main_symptom: str, text: str) -> str | None:
+    """主要症狀只用了原文的字、且不等於整段原文時才回傳，否則 None。"""
+    focus = (main_symptom or "").strip()
+    focus_words, focus_chars = _quote_units(focus)
+    text_words, text_chars = _quote_units(text)
+    if not (focus_words or focus_chars):
+        return None
+    if (focus_words, focus_chars) == (text_words, text_chars):
+        return None
+    if not (focus_words <= text_words and focus_chars <= text_chars):
+        logger.info(
+            f"{LOGGER_HEADER_TEXT} 主要症狀 %r 用了原文沒有的字，不採用", focus
+        )
+        return None
+    return focus
+
+
 def _has_reproductive_context(text: str, matched_term: str) -> bool:
     normalized = f"{text} {matched_term}".casefold()
     return bool(_REPRODUCTIVE_WORD_PATTERN.search(normalized)) or any(
@@ -218,8 +262,19 @@ class SymptomDepartmentService:
         *,
         patient_context: PatientContext | None = None,
         requested_department: str = "",
+        main_symptom: str = "",
     ) -> SymptomTriageResult:
-        term = await self._normalizer.resolve(text)
+        # 只有比對條目用主要症狀；兒科、婦產科與保底的判斷照舊看完整原文，
+        # 「寶寶」「懷孕」這類脈絡常在主要症狀以外的部分。
+        term = None
+        focus = _usable_main_symptom(main_symptom, text)
+        if focus is not None:
+            term = await self._normalizer.resolve(focus)
+            logger.info(
+                f"{LOGGER_HEADER_TEXT} 主要症狀 %r → %r", focus, term
+            )
+        if term is None:
+            term = await self._normalizer.resolve(text)
         if term is None:
             return self._fallback(
                 text,

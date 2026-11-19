@@ -206,3 +206,16 @@ def test_tts_is_handed_to_care_tts_when_the_service_url_is_set():
         dependencies._build_tts_service("http://care-tts:8000"), RemoteTTSService
     )
     assert isinstance(dependencies._build_tts_service(""), TTSService)
+
+
+def test_symptom_normalizer_uses_low_thinking_on_the_main_model():
+    """正規化中間帶的決選改用 thinking low（2026-11-19 實測：準確度持平、中位快 2.5 秒）。
+
+    只換思考強度、不換模型：flash-lite 同一批 300 句錯對條目 40 次（現行 5 次），
+    「尿尿會燒」對到燒燙傷，會給出錯的科別。
+    """
+    normalizer = dependencies._symptom_department_service._normalizer
+    gemini = normalizer._gemini
+    assert gemini is not dependencies._gemini_service
+    assert gemini.chat_model.model.endswith(settings.MODEL_NAME)
+    assert gemini.chat_model.thinking_level == "low"

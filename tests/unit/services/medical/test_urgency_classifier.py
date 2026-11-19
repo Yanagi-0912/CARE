@@ -768,3 +768,122 @@ def test_people_schema_offers_every_family_relationship_value():
 
     enum = _AFFECTED_SCHEMA["properties"]["affected"]["items"]["properties"]["relation"]["enum"]
     assert set(FAMILY_RELATIONSHIP_TYPES) - {"other"} <= set(enum)
+
+
+# --- 逾時後晚到的判定（2026-11-19）---------------------------------------------
+#
+# 判緊急的呼叫比判不緊急慢（隔離實測中位 4.8 vs 3.8 秒、p90 8.9 秒），逾時後落回
+# 本地機率，真緊急會被判成不緊急。逾時照舊先回本地判定、不讓使用者多等；LLM 晚到
+# 而且判緊急時，交給 handler 設定的回呼補送紅卡。
+
+
+async def _late_setup(payload, *, delay=0.05, timeout=0.01, late_max=1.0, local=None):
+    from app.services.medical.symptom_classification import urgency
+
+    seen = []
+
+    async def handler(verdict):
+        seen.append(verdict)
+
+    async def invoke(_prompt):
+        await asyncio.sleep(delay)
+        return payload
+
+    classifier = UrgencyClassifier(
+        invoke=invoke, timeout_seconds=timeout, local=local, late_max_seconds=late_max
+    )
+    return urgency, classifier, handler, seen
+
+
+async def _drain():
+    for _ in range(20):
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+async def test_late_emergency_is_handed_to_the_handler_after_timeout():
+    urgency, classifier, handler, seen = await _late_setup(_emergency_payload("你提到有人叫不醒"))
+    token = urgency.set_late_emergency_handler(handler)
+    try:
+        verdict = await classifier.classify("我爸叫不醒")
+    finally:
+        urgency.reset_late_emergency_handler(token)
+
+    assert verdict == NOT_URGENT  # 逾時當下照舊，不讓使用者多等
+    await _drain()
+    assert len(seen) == 1
+    assert seen[0].is_emergency
+    assert seen[0].display == "你提到有人叫不醒"
+
+
+@pytest.mark.asyncio
+async def test_late_non_emergency_is_not_handed_over():
+    urgency, classifier, handler, seen = await _late_setup(
+        {"happening_now": True, "needs_immediate_care": False, "display": ""}
+    )
+    token = urgency.set_late_emergency_handler(handler)
+    try:
+        await classifier.classify("我肚子痛")
+    finally:
+        urgency.reset_late_emergency_handler(token)
+
+    await _drain()
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_no_late_follow_up_when_the_fallback_already_raised_an_emergency():
+    """本地機率已經判緊急、紅卡會照常送出，晚到的判定不能再補一張。"""
+    urgency, classifier, handler, seen = await _late_setup(
+        _emergency_payload(), local=_FakeLocal(0.8, low=0.1)
+    )
+    token = urgency.set_late_emergency_handler(handler)
+    try:
+        verdict = await classifier.classify("我爸叫不醒")
+    finally:
+        urgency.reset_late_emergency_handler(token)
+
+    assert verdict.is_emergency
+    await _drain()
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_late_verdict_slower_than_the_cap_is_dropped():
+    urgency, classifier, handler, seen = await _late_setup(
+        _emergency_payload(), delay=0.3, timeout=0.01, late_max=0.05
+    )
+    token = urgency.set_late_emergency_handler(handler)
+    try:
+        await classifier.classify("我爸叫不醒")
+    finally:
+        urgency.reset_late_emergency_handler(token)
+
+    await asyncio.sleep(0.4)
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_without_a_handler_timeout_behaves_as_before():
+    urgency, classifier, handler, seen = await _late_setup(_emergency_payload())
+
+    verdict = await classifier.classify("我爸叫不醒")
+
+    assert verdict == NOT_URGENT
+    await _drain()
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_handler_failure_stays_inside_the_background_task():
+    urgency, classifier, _handler, _seen = await _late_setup(_emergency_payload())
+
+    async def broken(_verdict):
+        raise RuntimeError("push failed")
+
+    token = urgency.set_late_emergency_handler(broken)
+    try:
+        await classifier.classify("我爸叫不醒")
+    finally:
+        urgency.reset_late_emergency_handler(token)
+    await _drain()  # 例外不得逸散成 "Task exception was never retrieved"

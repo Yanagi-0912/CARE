@@ -685,13 +685,26 @@ _symptom_vector_index = SymptomVectorIndex.load(
     expected_model=settings.EMBEDDING_MODEL,
 )
 
+# 正規化中間帶的 LLM 決選只在 top-5 條目裡挑一個，不需要預設的 medium 思考。
+# 2026-11-19 以 evals/symptom_normalizer/dataset.jsonl 抽 300 句、同一份 prompt 比較：
+#   現行（medium）答對 85.7%、錯對條目 5 次，中位 6.8 秒、p90 14.0 秒
+#   thinking low   答對 86.3%、錯對條目 8 次，中位 4.3 秒、p90 10.0 秒（McNemar p=0.75）
+#   flash-lite     答對 83.0%、錯對條目 40 次，中位 0.9 秒——「尿尿會燒」對到燒燙傷、
+#                  「嘴巴歪一邊」對到顎顏面不對稱，錯對條目會給出錯的科別，不採用。
+# 科別卡改成先比對主要症狀之後，長敘述也會走到這一步，所以這幾秒每張卡都要付。
+_symptom_normalizer_gemini = GeminiService(
+    api_key=settings.GEMINI_API_KEY,
+    model_name=settings.MODEL_NAME,
+    thinking_level="low",
+)
+
 _symptom_department_service = SymptomDepartmentService(
     table=_symptom_table,
     normalizer=SymptomNormalizer(
         table_terms=_symptom_table.terms,
         vector_index=_symptom_vector_index,
         embed_query=_symptom_embeddings.aembed_query,
-        gemini_service=_gemini_service,
+        gemini_service=_symptom_normalizer_gemini,
     ),
 )
 

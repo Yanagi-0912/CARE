@@ -23,6 +23,8 @@ from app.services.medical.symptom_classification.urgency import (
     URGENCY_EMERGENCY,
     AffectedPerson,
     UrgencyVerdict,
+    reset_late_emergency_handler,
+    set_late_emergency_handler,
 )
 from app.services.safety.emergency_alert_service import (
     ReportOutcome,
@@ -289,6 +291,18 @@ class BaseLineMessageHandler:
 
             t1 = time.perf_counter()
             line_user_token = set_line_user_id(user_id)
+            # 急迫度判斷逾時後若晚到緊急判定，補推紅卡並通報家人（理由見
+            # urgency.LATE_VERDICT_MAX_SECONDS）。回呼在判斷器逾時的當下就被取走，
+            # 這裡重設不影響已經在背景等的那一次。
+            late_token = set_late_emergency_handler(
+                self._late_emergency_pusher(
+                    user_id,
+                    user_text,
+                    user_language,
+                    self._font_size_from_profile(user_profile),
+                    _earlier_user_messages(chat_history, user_text),
+                )
+            )
             try:
                 # 總上限（來由見 config.AGENT_TOTAL_TIMEOUT_SECONDS）。agent 裡
                 # 只有 RAG 那條腿有自己的逾時，Gemini 呼叫本身沒有；少了這層，
@@ -320,6 +334,7 @@ class BaseLineMessageHandler:
                 )
                 return
             finally:
+                reset_late_emergency_handler(late_token)
                 reset_line_user_id(line_user_token)
             log_stage(
                 logger,
@@ -484,22 +499,63 @@ class BaseLineMessageHandler:
                 verdict = await self._urgency_classifier.classify(user_text, language=language)
                 if not verdict.is_emergency:
                     return
-                payload = build_emergency_condition_flex(
-                    verdict, language=language, font_size=font_size
+                await self._push_emergency_card(
+                    user_id, user_text, verdict, language, font_size, stage="lost_emergency"
                 )
-                card = FlexMessage(
-                    altText=payload["altText"],
-                    contents=FlexContainer.from_dict(payload["contents"]),
-                )
-                ok = await self._replier.push_flex(user_id, card)
-                log_stage(logger, "lost_emergency", ok=ok)
-                self._schedule_emergency_followup(user_id, user_text, verdict, language)
             except Exception:
                 logger.exception("走失流程的急迫度補判失敗")
 
         task = asyncio.create_task(_run())
         self._safety_alert_tasks.add(task)
         task.add_done_callback(self._safety_alert_tasks.discard)
+
+    def _late_emergency_pusher(
+        self,
+        user_id: str,
+        user_text: str,
+        language: str,
+        font_size: str,
+        earlier: tuple[str, ...],
+    ):
+        """給急迫度判斷器的回呼：逾時後晚到的緊急判定，補推紅卡並通報家人。"""
+
+        async def _push(verdict: UrgencyVerdict) -> None:
+            await self._push_emergency_card(
+                user_id,
+                user_text,
+                verdict,
+                language,
+                font_size,
+                stage="urgency_late_card",
+                earlier=earlier,
+            )
+
+        return _push
+
+    async def _push_emergency_card(
+        self,
+        user_id: str,
+        user_text: str,
+        verdict: UrgencyVerdict,
+        language: str,
+        font_size: str,
+        *,
+        stage: str,
+        earlier: tuple[str, ...] = (),
+    ) -> None:
+        """不在主回覆裡的紅卡：用推播送出，接著照常辨識人物與通報家人。"""
+        payload = build_emergency_condition_flex(
+            verdict, language=language, font_size=font_size
+        )
+        card = FlexMessage(
+            altText=payload["altText"],
+            contents=FlexContainer.from_dict(payload["contents"]),
+        )
+        ok = await self._replier.push_flex(user_id, card)
+        log_stage(logger, stage, ok=ok)
+        self._schedule_emergency_followup(
+            user_id, user_text, verdict, language, earlier=earlier
+        )
 
     def _schedule_safety_alert_check(self, user_id: str, user_text: str) -> None:
         """把一次風險評估丟到背景執行。

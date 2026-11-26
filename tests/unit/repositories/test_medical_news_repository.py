@@ -178,7 +178,7 @@ async def test_ensure_indexes_creates_unique_user_day_index():
         [("user_id", 1), ("delivered_on", 1)], unique=True, name="uniq_user_day"
     )
     # 既有的 (user_id, news_ref) 唯一索引保留，兩者各擋一種重複。
-    deliveries.create_index.assert_awaited_once_with(
+    deliveries.create_index.assert_any_await(
         [("user_id", 1), ("news_ref", 1)], unique=True, name="uniq_user_news"
     )
 
@@ -196,7 +196,9 @@ async def test_ensure_indexes_day_claim_failure_does_not_block_others():
         day_claims_collection=day_claims,
     )
 
-    deliveries.create_index.assert_awaited_once()
+    deliveries.create_index.assert_any_await(
+        [("user_id", 1), ("news_ref", 1)], unique=True, name="uniq_user_news"
+    )
 
 
 # ── 查詢 ────────────────────────────────────────────────────────────
@@ -325,6 +327,83 @@ async def test_count_shares_today_filters_by_day_start():
     assert query["shared_at"] == {"$gte": day_start}
 
 
+# ── 「看原文」點擊紀錄 ──────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_claim_stores_click_token_when_given():
+    collection = _collection()
+
+    await MedicalNewsDeliveryRepository.claim(
+        "U1",
+        make_news_ref("kb_article", "abc"),
+        2,
+        url="https://health.example.com/a",
+        click_token="tok_tok_tok_tok_",
+        collection=collection,
+    )
+
+    doc = collection.insert_one.call_args.args[0]
+    assert doc["click_token"] == "tok_tok_tok_tok_"
+    assert doc["url"] == "https://health.example.com/a"
+
+
+@pytest.mark.asyncio
+async def test_claim_without_click_token_leaves_field_out():
+    """欄位缺席而不是存 null：代號的唯一索引只涵蓋字串值，舊資料與沒帶代號的
+    寫入都不該被算進去。"""
+    collection = _collection()
+
+    await MedicalNewsDeliveryRepository.claim(
+        "U1", make_news_ref("kb_article", "abc"), 2, collection=collection
+    )
+
+    assert "click_token" not in collection.insert_one.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_record_click_counts_and_keeps_first_click_time():
+    pushed_at = datetime(2026, 11, 27, 1, 0, tzinfo=timezone.utc)
+    collection = _collection()
+    collection.find_one_and_update = AsyncMock(
+        return_value={
+            "_id": "d1",
+            "user_id": "U1",
+            "news_ref": "kb_article:abc",
+            "tier": 2,
+            "url": "https://health.example.com/a",
+            "pushed_at": pushed_at,
+            "click_count": 1,
+        }
+    )
+
+    delivery = await MedicalNewsDeliveryRepository.record_click(
+        "tok_tok_tok_tok_", collection=collection
+    )
+
+    assert delivery.url == "https://health.example.com/a"
+    assert delivery.click_count == 1
+    filter_query, update = collection.find_one_and_update.call_args.args[:2]
+    assert filter_query == {"click_token": "tok_tok_tok_tok_"}
+    assert update["$inc"] == {"click_count": 1}
+    # $min：第一次點擊時欄位不存在會直接寫入，之後的點擊不會把它往後蓋。
+    assert "first_clicked_at" in update["$min"]
+    assert "last_clicked_at" in update["$set"]
+
+
+@pytest.mark.asyncio
+async def test_record_click_returns_none_for_unknown_token():
+    collection = _collection()
+    collection.find_one_and_update = AsyncMock(return_value=None)
+
+    assert (
+        await MedicalNewsDeliveryRepository.record_click(
+            "tok_tok_tok_tok_", collection=collection
+        )
+        is None
+    )
+
+
 # ── 索引 ────────────────────────────────────────────────────────────
 
 
@@ -354,6 +433,28 @@ async def test_ensure_indexes_creates_all_unique_constraints():
         if call.args[0] == "url"
     )
     assert url_call.kwargs.get("unique") is True
+
+
+@pytest.mark.asyncio
+async def test_ensure_indexes_creates_partial_unique_click_token_index():
+    deliveries = _collection()
+
+    await ensure_indexes(
+        drug_news_collection=_collection(),
+        deliveries_collection=deliveries,
+        shares_collection=_collection(),
+    )
+
+    token_call = next(
+        call
+        for call in deliveries.create_index.call_args_list
+        if call.args[0] == [("click_token", 1)]
+    )
+    assert token_call.kwargs.get("unique") is True
+    # 舊紀錄沒有這個欄位；不加 partial 的話它們全被當成 null 而互撞。
+    assert token_call.kwargs.get("partialFilterExpression") == {
+        "click_token": {"$type": "string"}
+    }
 
 
 @pytest.mark.asyncio

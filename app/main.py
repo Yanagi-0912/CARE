@@ -89,6 +89,8 @@ from app.routers.admin.annotations import router as admin_annotations_router
 from app.routers.tts.tts import router as tts_router
 from app.routers.drug_appearance.images import router as drug_appearance_router
 from app.routers.feature_videos import router as feature_videos_router
+from app.routers.medical_news_click import router as medical_news_click_router
+from app.services.medical_news.click_link import CLICK_URL_PATH as MEDICAL_NEWS_CLICK_PATH
 from app.services.line_messaging import feature_videos
 
 configure_logging()
@@ -273,6 +275,7 @@ async def lifespan(app: FastAPI):
             kb_digest=get_kb_digest_service(),
             run_time=settings.MEDICAL_NEWS_PUSH_TIME,
             max_age_days=settings.MEDICAL_NEWS_MAX_AGE_DAYS,
+            public_base_url=settings.PUBLIC_BASE_URL,
         )
         # 走失求救：位置停止更新的通知與 2 小時自動結束。
         lost_location_scheduler = start_lost_location_scheduler(
@@ -387,3 +390,5 @@ app.include_router(
 )
 # 前綴同樣讀共用常數：flex/feature_video_flex.py 組影片網址用的是同一個值。
 app.include_router(feature_videos_router, prefix=feature_videos.URL_PATH)
+# 消息卡「看原文」轉址。前綴讀共用常數：push_scheduler 組按鈕網址用的是同一個值。
+app.include_router(medical_news_click_router, prefix=MEDICAL_NEWS_CLICK_PATH)

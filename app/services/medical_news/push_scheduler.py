@@ -37,6 +37,7 @@ from app.services.line_messaging.flex.medical_news_flex import (
 )
 from app.services.line_messaging.reply.reply import LineReplier
 from app.services.line_messaging.send_result import SendOutcome, SendResult
+from app.services.medical_news.click_link import click_url, new_click_token
 from app.services.medical_news.kb_digest_service import KbArticle
 from app.services.medical_news.run_time import parse_run_time
 from app.services.users.user_profile_service import UserProfileService
@@ -107,8 +108,11 @@ class MedicalNewsPushScheduler:
         day_claim_repository: Any = MedicalNewsDayClaimRepository,
         medication_repository: Any = MedicationRepository,
         user_repository: Any = UserProfileRepository,
+        public_base_url: str = "",
     ) -> None:
         self._replier = replier
+        # 「看原文」按鈕的轉址網址前綴（click_link.py）。空字串時按鈕直連原文。
+        self._public_base_url = public_base_url
         self._user_profile_service = user_profile_service
         self._kb_digest = kb_digest
         self._run_time = run_time
@@ -237,13 +241,13 @@ class MedicalNewsPushScheduler:
                 user_id,
                 make_news_ref("drug_news", news.url),
                 tier=1,
-                build=lambda ref, language, font_size: build_tier1_news_flex(
+                build=lambda ref, link, language, font_size: build_tier1_news_flex(
                     news_ref=ref,
                     drug_name=news.drug_key,
                     title=news.title,
                     summary=news.summary,
                     source_name=news.source_name,
-                    url=news.url,
+                    url=link,
                     language=language,
                     font_size=font_size,
                 ),
@@ -272,12 +276,12 @@ class MedicalNewsPushScheduler:
             user_id,
             make_news_ref("kb_article", article.url),
             tier=2,
-            build=lambda ref, language, font_size: build_tier2_news_flex(
+            build=lambda ref, link, language, font_size: build_tier2_news_flex(
                 news_ref=ref,
                 title=article.title,
                 summary=article.excerpt,
                 source_name=article.source_name,
-                url=article.url,
+                url=link,
                 language=language,
                 font_size=font_size,
             ),
@@ -380,13 +384,16 @@ class MedicalNewsPushScheduler:
         """
         # 卡片內容跟著 claim 一起寫入：分享路徑只拿得到 news_ref（雜湊），
         # 反解不回來源，因此內容必須在這裡就落地。
+        # 紀錄裡存的 url 一律是原文：轉址時從這裡取，分享給家人的卡也用它。
+        click_token = new_click_token()
         if not await self._delivery_repository.claim(
-            user_id, news_ref, tier, **payload
+            user_id, news_ref, tier, click_token=click_token, **payload
         ):
             return PUSH_SKIPPED
 
+        link = click_url(click_token, self._public_base_url) or payload["url"]
         try:
-            flex = build(news_ref, language, font_size)
+            flex = build(news_ref, link, language, font_size)
         except ValueError:
             # 卡片縮不進 LINE 的大小上限。退回不推而非退回純文字：這則消息
             # 不是使用者在等的回覆，沒有非送不可的理由。
@@ -493,6 +500,7 @@ def start_medical_news_push_scheduler(
     kb_digest: Any,
     run_time: str,
     max_age_days: int,
+    public_base_url: str = "",
 ) -> Optional[MedicalNewsPushScheduler]:
     if not enabled:
         logger.info("[MedicalNewsPushScheduler] disabled")
@@ -504,6 +512,7 @@ def start_medical_news_push_scheduler(
         kb_digest=kb_digest,
         run_time=run_time,
         max_age_days=max_age_days,
+        public_base_url=public_base_url,
     )
     scheduler.start()
     return scheduler

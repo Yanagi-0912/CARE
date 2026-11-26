@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from bson import ObjectId
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.db.mongodb import MongoDBManager
@@ -84,6 +85,21 @@ async def ensure_indexes(
         logger.exception(
             "[medical_news] 無法建立 medical_news_deliveries 唯一索引；"
             "多實例並存時同一則消息會重複推播給同一位使用者"
+        )
+
+    try:
+        # 轉址時以代號查推播紀錄。partial：舊紀錄沒有這個欄位，不加的話它們
+        # 全被當成 null 而互撞、索引建不起來。
+        await deliveries.create_index(
+            [("click_token", 1)],
+            unique=True,
+            partialFilterExpression={"click_token": {"$type": "string"}},
+            name="uniq_click_token",
+        )
+    except Exception:
+        logger.exception(
+            "[medical_news] 無法建立 medical_news_deliveries 點擊代號索引；"
+            "「看原文」轉址會變成整表掃描"
         )
 
     try:
@@ -175,9 +191,13 @@ class MedicalNewsDeliveryRepository:
         summary: str = "",
         source_name: str = "",
         url: str = "",
+        click_token: Optional[str] = None,
         collection: Optional[Any] = None,
     ) -> bool:
         """搶下「推這則給這位使用者」的權利。插入成功回 True。
+
+        `click_token` 是「看原文」轉址網址裡的代號（click_link.py）；沒給就不寫
+        這個欄位，唯一索引只涵蓋字串值。
 
         這一支同時是去重與多實例下的原子搶佔（design.md 決策 10）。**不得改寫成
         先查再寫**：查與寫之間的空隙正是兩個排程實例同時推播的窗口。
@@ -189,22 +209,23 @@ class MedicalNewsDeliveryRepository:
         if collection is None:
             collection = MongoDBManager.get_medical_news_deliveries_collection()
 
+        doc = {
+            "_id": str(ObjectId()),
+            "user_id": user_id,
+            "news_ref": news_ref,
+            "tier": tier,
+            "title": title,
+            "summary": summary,
+            "source_name": source_name,
+            "url": url,
+            "pushed_at": datetime.now(timezone.utc),
+            "shared_at": None,
+            "share_recipient_count": 0,
+        }
+        if click_token:
+            doc["click_token"] = click_token
         try:
-            await collection.insert_one(
-                {
-                    "_id": str(ObjectId()),
-                    "user_id": user_id,
-                    "news_ref": news_ref,
-                    "tier": tier,
-                    "title": title,
-                    "summary": summary,
-                    "source_name": source_name,
-                    "url": url,
-                    "pushed_at": datetime.now(timezone.utc),
-                    "shared_at": None,
-                    "share_recipient_count": 0,
-                }
-            )
+            await collection.insert_one(doc)
             return True
         except DuplicateKeyError:
             return False
@@ -294,6 +315,34 @@ class MedicalNewsDeliveryRepository:
         return await collection.count_documents(
             {"user_id": user_id, "shared_at": {"$gte": day_start}}
         )
+
+    @staticmethod
+    async def record_click(
+        click_token: str,
+        collection: Optional[Any] = None,
+    ) -> Optional[MedicalNewsDelivery]:
+        """記一次「看原文」點擊，回傳該筆推播紀錄（轉址要用裡面的原文網址）。
+
+        找不到代號回 None。同一人重複點擊照算次數；`first_clicked_at` 用 `$min`，
+        欄位不存在時直接寫入、之後不會被往後蓋，「幾個人點過」就是有這個欄位的
+        紀錄數。
+        """
+        if collection is None:
+            collection = MongoDBManager.get_medical_news_deliveries_collection()
+
+        now = datetime.now(timezone.utc)
+        doc = await collection.find_one_and_update(
+            {"click_token": click_token},
+            {
+                "$inc": {"click_count": 1},
+                "$set": {"last_clicked_at": now},
+                "$min": {"first_clicked_at": now},
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is None:
+            return None
+        return MedicalNewsDelivery(**{**doc, "_id": str(doc["_id"])})
 
 
 class MedicalNewsDayClaimRepository:

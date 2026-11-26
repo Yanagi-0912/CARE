@@ -695,6 +695,83 @@ async def test_claim_stores_card_payload_for_sharing():
     assert payload["source_name"] == news.source_name
 
 
+# ── 「看原文」點擊追蹤 ──────────────────────────────────────────────
+
+
+def _uri_actions(node):
+    """卡片裡所有 uri action 的網址。推出去的是 LINE SDK 的 FlexMessage，先轉成 dict。"""
+    if hasattr(node, "to_dict"):
+        node = node.to_dict()
+    if isinstance(node, dict):
+        action = node.get("action")
+        if isinstance(action, dict) and action.get("type") == "uri":
+            yield action["uri"]
+        for value in node.values():
+            yield from _uri_actions(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _uri_actions(value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", [1, 2])
+async def test_source_button_goes_through_click_redirect(tier):
+    """按鈕連到我們的轉址網址；推播紀錄存的仍是原文網址。
+
+    原文網址留在紀錄裡，轉址時從那裡取；分享給家人的卡片也用它，不經轉址。
+    """
+    replier = FakeReplier()
+    delivery = FakeDeliveryRepo()
+    news = _news()
+    article = _article()
+    scheduler = _scheduler(
+        replier=replier,
+        delivery_repository=delivery,
+        kb_digest=FakeKbDigest([article]),
+        medication_repository=FakeMedRepo(
+            {"U1": [FakeMedication("普拿疼")]} if tier == 1 else {}
+        ),
+        drug_news_repository=FakeNewsRepo([news]),
+        public_base_url="https://care.example.com/",
+    )
+
+    await scheduler.run_once("2026-09-02")
+
+    payload = delivery.payloads[0]
+    token = payload["click_token"]
+    assert payload["url"] == (news.url if tier == 1 else article.url)
+    assert list(_uri_actions(replier.pushed[0][1])) == [
+        f"https://care.example.com/api/medical-news/open/{token}"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_each_card_gets_its_own_click_token():
+    delivery = FakeDeliveryRepo()
+    scheduler = _scheduler(
+        delivery_repository=delivery,
+        user_repository=FakeUserRepo(["U1", "U2"]),
+        public_base_url="https://care.example.com",
+    )
+
+    await scheduler.run_once("2026-09-02")
+
+    tokens = [payload["click_token"] for payload in delivery.payloads]
+    assert len(tokens) == 2
+    assert tokens[0] != tokens[1]
+
+
+@pytest.mark.asyncio
+async def test_source_button_links_directly_without_public_base_url():
+    replier = FakeReplier()
+    article = _article()
+    scheduler = _scheduler(replier=replier, kb_digest=FakeKbDigest([article]))
+
+    await scheduler.run_once("2026-09-02")
+
+    assert list(_uri_actions(replier.pushed[0][1])) == [article.url]
+
+
 # ── Tier 2 池子的個人化錯開 ─────────────────────────────────────────
 
 

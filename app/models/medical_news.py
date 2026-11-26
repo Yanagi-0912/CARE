@@ -98,6 +98,12 @@ class MedicalNewsDelivery(BaseModel):
     pushed_at: datetime
     shared_at: Optional[datetime] = None
     share_recipient_count: int = 0
+    # 「看原文」按鈕經轉址時的點擊紀錄（click_link.py）。舊紀錄沒有代號、
+    # 按鈕直連外站，這幾欄維持預設值。
+    click_token: Optional[str] = None
+    click_count: int = 0
+    first_clicked_at: Optional[datetime] = None
+    last_clicked_at: Optional[datetime] = None
 
 
 class MedicalNewsShare(BaseModel):

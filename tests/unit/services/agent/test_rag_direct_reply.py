@@ -49,6 +49,36 @@ def test_other_tool_alone_goes_back_to_the_model():
     assert _route_after_tools(state) == "agent"
 
 
+PROVIDED_TEXT = "幫我整理醫生剛剛說的：血壓藥早晚各一顆、飯後吃，兩週後回診抽血"
+
+
+def test_provided_text_task_goes_back_to_the_model_after_rag():
+    """RAG 看不到使用者附的那段文字，直通就等於沒整理（2026-12-06 HealthBench 試跑）。"""
+    state = _state([HumanMessage(content=PROVIDED_TEXT), _tool("get_rag_answer", ANSWER)])
+    assert _route_after_tools(state) == "agent"
+
+
+def test_provided_text_task_with_rag_failure_still_goes_back_to_the_model():
+    """查無資料也要把文字整理完，不能只回「暫無相符資料」的固定文案。"""
+    from app.services.rag.fail_messages import RagFailCode, rag_fail
+
+    state = _state(
+        [
+            HumanMessage(content=PROVIDED_TEXT),
+            _tool("get_rag_answer", rag_fail(RagFailCode.WEB_EMPTY)),
+        ]
+    )
+    assert _route_after_tools(state) == "agent"
+
+
+def test_asking_to_summarise_a_topic_without_text_still_passes_through():
+    """沒附文字的「幫我整理高血壓飲食重點」是查衛教，照舊直通。"""
+    state = _state(
+        [HumanMessage(content="幫我整理高血壓飲食重點"), _tool("get_rag_answer", ANSWER)]
+    )
+    assert _route_after_tools(state) == "rag_direct"
+
+
 def test_rag_failure_goes_to_fixed_fail_reply():
     """失敗時不交回模型：2026-09-17 模型把「查無資料」寫成一段沒人問的情緒支持。"""
     from app.services.rag.fail_messages import RagFailCode, rag_fail

@@ -20,7 +20,7 @@ from app.i18n.messages import (
     strip_sources_section,
     text_contains_sources_heading,
 )
-from app.services.agent.utils.nodes import AgentNodes
+from app.services.agent.utils.nodes import AgentNodes, is_provided_text_task
 from app.services.agent.utils.state import State
 from app.services.medical.symptom_classification.urgency import NOT_URGENT
 from app.services.gemini.shared.parser import content_to_text
@@ -138,6 +138,8 @@ def _route_after_tools(state: State) -> str:
     - 科別建議工具回的卡片或人物釐清文字也已完成，直接送出。2026-10-29
       線上卡片產生後又問模型收尾，Gemini 504 重試讓使用者等了 67 秒後只收到錯誤。
     - 其餘工具（附近院所、查核卡）本來就有自己的直通路徑，不經過這裡。
+    - 使用者附了一段文字要整理、摘要或改寫時不直通（見
+      `nodes.is_provided_text_task`）：RAG 看不到那段文字，只有模型能把兩者合起來。
 
     已知取捨：多輪追問（「那芒果呢」）時，模型那一步看得到完整對話歷史，
     直通看不到——送出的是 RAG 工具針對單一 query 寫的答案。
@@ -171,6 +173,12 @@ def _route_after_tools(state: State) -> str:
     # ToolNode 出錯時（例如模型把參數名 query 猜成 question）回的是
     # 「Error invoking tool …」——直通會把這段錯誤原樣送給使用者。
     if getattr(only, "status", None) == "error":
+        return "agent"
+    # 使用者附了一段文字要整理（見 nodes.is_provided_text_task），這輪卻還是查了
+    # RAG：RAG 只照搜尋結果寫答案、看不到那段文字，直通出去等於沒做使用者要的事
+    # （查無資料時更只會回固定文案）。交回模型把查到的資料和那段文字合在一起。
+    # 代價是多一次組回覆（線上 p50 約 3.2 秒），只發生在這類訊息。
+    if is_provided_text_task(_latest_user_text(state.get("messages") or [])):
         return "agent"
     if is_rag_fail(content_to_text(only.content)):
         return "rag_fail_direct"

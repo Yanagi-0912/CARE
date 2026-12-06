@@ -169,6 +169,7 @@ async def test_not_used_after_tools_ran_this_turn(llm):
         "打開官網",  # 官網
         "我剛上傳的報告裡寫的數值是什麼意思",  # 上傳文件
         "這是我的目前位置：lat=25.03, lng=121.56",  # 分享位置
+        "幫我整理醫生剛剛說的：血壓藥早晚各一顆、飯後吃，兩週後回診抽血",  # 附文字要整理
     ],
 )
 @pytest.mark.asyncio

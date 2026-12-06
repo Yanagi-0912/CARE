@@ -65,6 +65,62 @@ def _is_uploaded_document_question(text: str) -> bool:
     return bool(text and _UPLOADED_DOCUMENT_RE.search(text))
 
 
+# 使用者自己貼上或打出一段文字，要 CARE 整理、摘要、改寫或寫成某種格式（門診對話、
+# 醫囑、出院衛教、家人轉傳的訊息）。需要的資料就在訊息裡，送 RAG 只會拿搜尋結果
+# 寫一段無關的衛教：2026-12-06 HealthBench 試跑「整理這段門診紀錄」「改寫這段醫囑」
+# 「寫成 SOAP 病歷」三題，模型有兩題本來選擇直接處理，被強制轉 RAG 後三題都低於
+# 直接問模型（−0.46、−0.07、0.30 vs 0.37、0.43、0.50）。
+#
+# 兩件事同時成立才算：有整理類動詞，而且看得出附了文字。只看動詞會把「幫我整理
+# 高血壓飲食重點」這種要查衛教的問題也放掉。「附了文字」的線索是指向文字的詞
+# （以下、這段、below、this note…）、冒號後接內容、引號、換行，或訊息本身很長。
+#
+# 長度門檻 200：CARE 題庫 25,190 則訊息（evals/ 底下 rag golden、rag_compound、
+# rag_route、guardrail、urgency、lost）p99 140 字、最長 309 字，其中長度 ≥ 200
+# 又有整理類動詞的是 0 則。HealthBench 有三則整段病歷沒有冒號也沒有換行，靠這條
+# 才認得出來。
+#
+# 整條規則在這六個題庫上命中 2 則（「把這段會議紀錄整理成條列」「潤飾這句英文
+# 信」），都是 guardrail 標成非健康的 daily_task，不會走到 RAG；2,196 題 RAG
+# golden 題 0 命中。
+_PROVIDED_TEXT_VERB_RE = re.compile(
+    r"整理|摘要|歸納|改寫|重寫|潤飾|潤稿|改得|改成|寫成|轉成|做成|條列"
+    r"|summar(?:y|ize|ise)|rewrite|re-write|rephrase|reword|reformat|restructure"
+    r"|structured note|soap note|organi[sz]e|condense|turn (?:this|it) into|convert (?:this|it)"
+    r"|rangkum|ringkas|tulis ulang|susun ulang"
+    r"|tóm tắt|viết lại|sắp xếp lại"
+    r"|สรุป|เขียนใหม่|เรียบเรียง"
+    r"|要約|まとめ|書き直",
+    re.IGNORECASE,
+)
+_PROVIDED_TEXT_MARKER_RE = re.compile(
+    r"以下|如下|下面|下列|這段|這份|這篇|上面|逐字稿"
+    r"|\bbelow\b|\bfollowing\b|\bhere(?:'s| is)\b"
+    r"|\bthis (?:\w+ )?(?:note|log|text|message|conversation|transcript|recording|summary|report"
+    r"|letter|paragraph|session|draft)\b"
+    r"|\bthe (?:entire |whole |full )?(?:note|log|transcript|recording|conversation|text)\b"
+    r"|\bthese (?:notes|instructions|results|records)\b"
+    r"|berikut|dưới đây|ต่อไปนี้|以下の|次の"
+    # 冒號後接內容、引號、換行後還有字。英文的直單引號不算：所有格（patient's）
+    # 到處都是，算進來「discharge summary」這種問句就會被當成附了文字。
+    r"|[:：]\s*\S|[「『“\"]|\n\s*\S",
+    re.IGNORECASE,
+)
+_PROVIDED_TEXT_MIN_CHARS = 200
+
+
+def is_provided_text_task(text: str) -> bool:
+    """使用者附上一段文字要 CARE 整理／摘要／改寫（見上方說明）。"""
+    if not text or _is_media_extracted_content(text):
+        # 媒體抽出的文字已由 prompt 規則 (e) 處理，不重複判斷。
+        return False
+    if not _PROVIDED_TEXT_VERB_RE.search(text):
+        return False
+    return len(text) >= _PROVIDED_TEXT_MIN_CHARS or bool(
+        _PROVIDED_TEXT_MARKER_RE.search(text)
+    )
+
+
 _LOCATION_TOOL_NAMES = frozenset(
     {
         "request_location_quick_reply",
@@ -597,6 +653,12 @@ def _is_nearby_facility_intent(text: str) -> bool:
         return False
     if _is_media_extracted_content(text):
         return False
+    # 使用者附上要整理的醫囑、門診紀錄同理：裡面幾乎都有「回醫院」「看診」
+    # 「clinic」，不代表要找附近院所。這類訊息模型會直接整理、不呼叫工具，
+    # 正好落進強制要位置的條件（2026-12-06 HealthBench「last clinic visit」
+    # 的門診筆記就被回成「請分享位置」）。
+    if is_provided_text_task(text):
+        return False
     if _FACILITY_SEARCH_RE.search(text):
         return True
     return _is_nearby_department_intent(text) or _is_department_visit_intent(text)
@@ -754,6 +816,8 @@ def _can_send_original_text_to_rag(state: State, tool_names: list[str], user_tex
         )
         and not _is_media_extracted_content(user_text)
         and not _is_uploaded_document_question(user_text)
+        # 使用者附了文字要整理：資料就在訊息裡，模型選擇直接處理時不能硬轉 RAG。
+        and not is_provided_text_task(user_text)
     )
 
 

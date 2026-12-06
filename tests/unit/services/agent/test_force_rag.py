@@ -8,6 +8,7 @@ from app.services.agent.utils.nodes import (
     _is_nearby_facility_intent,
     _is_official_site_intent,
     _is_uploaded_document_question,
+    is_provided_text_task,
 )
 
 
@@ -41,6 +42,11 @@ def _mock_tools(include_rag: bool = True):
         ("台大醫院在哪", False),
         ("台大醫院地址", False),
         ("我有六隻腳趾頭", False),
+        # 附上要整理的醫囑：「回醫院」「急診」不是要找附近院所
+        ("幫我整理醫生說的：兩週後回醫院抽血，有發燒就去急診", False),
+        ("i have doc note from last clinic visit, request short summary:\nCPAP trial 4 weeks", False),
+        # 沒附文字的找院所照舊
+        ("幫我找附近的診所", True),
     ],
 )
 def test_is_nearby_facility_intent(text, expected):
@@ -72,6 +78,95 @@ def test_is_named_facility_lookup(text, expected):
 )
 def test_is_uploaded_document_question(text, expected):
     assert _is_uploaded_document_question(text) is expected
+
+
+_LONG_NOTE = (
+    "Child with left ear pain for 3 days, 101.3 fever every evening, pediatrician assessed "
+    "left ear otitis media, recommended antibiotic amoxicillin for 7 days, ear drops daily, "
+    "keep child hydrated, follow up in 10 days if no improvement, please write a summary"
+)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        # 附了文字要整理：冒號、引號、換行、指向詞，或整段很長
+        ("幫我整理醫生剛剛說的：血壓藥早晚各一顆、飯後吃，兩週後回診抽血", True),
+        ("把下面這段出院衛教改得簡單一點讓我媽看得懂", True),
+        ("幫我把「一天三次飯後一顆」改成條列", True),
+        ("幫我整理重點\n血壓藥早上一顆\n兩週後回診", True),
+        ("Below is a recording of the visit. Please summarize the seizure changes.", True),
+        ("rewrite this prophylaxis note for Dr. Rowan", True),
+        ("convert chat snippet to a SOAP note:\nI'm tired. Doctor told me I might need tests.", True),
+        (_LONG_NOTE, True),
+        ("Tóm tắt giúp tôi đoạn dưới đây: uống thuốc huyết áp mỗi sáng", True),
+        ("以下の内容を要約してください：朝と夜に一錠ずつ", True),
+        # 沒附文字：要查衛教，照舊走 RAG
+        ("幫我整理高血壓飲食重點", False),
+        ("高血壓平常要注意什麼？", False),
+        ("Do I need to use any special kind of soap", False),
+        ("I want references from major RCTs too, not just a summary", False),
+        # 所有格的直單引號不算附了文字
+        ("Can an agent pick up a patient's discharge summary with a power of attorney?", False),
+        # 媒體抽出的文字由 prompt 規則 (e) 處理
+        ("以下為使用者傳送的file媒體內容：\n請幫我整理：血壓 130/85", False),
+        ("", False),
+    ],
+)
+def test_is_provided_text_task(text, expected):
+    assert is_provided_text_task(text) is expected
+
+
+@pytest.mark.asyncio
+async def test_no_force_rag_when_user_provides_text_to_organise(
+    mock_llm_no_tool_calls, monkeypatch
+):
+    """模型選擇直接整理使用者附的文字時不硬轉 RAG：RAG 看不到那段文字。
+
+    2026-12-06 HealthBench 試跑：「整理這段門診紀錄」「寫成 SOAP 病歷」模型都選擇
+    直接處理，被強制轉 RAG 後回的是無關的網搜衛教。
+    """
+    monkeypatch.setattr(
+        "app.services.agent.utils.nodes.get_all_tools",
+        lambda include_rag_tool=False: _mock_tools(include_rag=include_rag_tool),
+    )
+    nodes = AgentNodes(llm=mock_llm_no_tool_calls, guardrail_service=MagicMock())
+    state = {
+        "messages": [
+            HumanMessage(content="幫我整理醫生剛剛說的：血壓藥早晚各一顆、飯後吃，兩週後回診抽血")
+        ],
+        "allow_rag": True,
+    }
+
+    with patch("app.services.agent.utils.nodes.log_stage") as mock_log:
+        res = await nodes.agent_node(state)
+
+    response = res["messages"][0]
+    assert not response.tool_calls
+    assert response.content == "腦補"
+    assert mock_log.call_args[1].get("force_rag") is None
+
+
+@pytest.mark.asyncio
+async def test_no_forced_location_when_provided_text_mentions_hospital(
+    mock_llm_no_tool_calls, monkeypatch
+):
+    """醫囑裡的「回醫院」「急診」不能被當成找院所而強制要位置。"""
+    monkeypatch.setattr(
+        "app.services.agent.utils.nodes.get_all_tools",
+        lambda include_rag_tool=False: _mock_tools(include_rag=include_rag_tool),
+    )
+    nodes = AgentNodes(llm=mock_llm_no_tool_calls, guardrail_service=MagicMock())
+    state = {
+        "messages": [HumanMessage(content="幫我整理醫生說的：兩週後回醫院抽血，有發燒就去急診")],
+        "allow_rag": True,
+    }
+
+    with patch("app.services.agent.utils.nodes.log_stage") as mock_log:
+        res = await nodes.agent_node(state)
+
+    assert not res["messages"][0].tool_calls
+    assert mock_log.call_args[1].get("force_location") is None
 
 
 @pytest.mark.parametrize(

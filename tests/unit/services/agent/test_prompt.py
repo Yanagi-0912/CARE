@@ -134,6 +134,21 @@ def test_system_prompt_declines_requests_unrelated_to_health():
     assert "CARE 本身的功能" in SYSTEM_PROMPT
 
 
+def test_system_prompt_organises_user_provided_text_without_rag():
+    """使用者附了一段文字要整理時直接處理，不查 RAG（2026-12-06 HealthBench 試跑：
+    RAG 看不到那段文字，回的是無關的網搜衛教）。"""
+    assert "(e2)" in SYSTEM_PROMPT
+    assert "這是處理使用者給的文字，不是查衛教" in SYSTEM_PROMPT
+    # 只能用文字裡有的內容，不能自己補。
+    assert "不得自行補上診斷、檢查結果或劑量" in SYSTEM_PROMPT
+    # 沒附文字的「幫我整理某主題」仍是查衛教。
+    assert "幫我整理高血壓飲食要注意什麼" in SYSTEM_PROMPT
+    # 健康相關的整理不能被 (k) 當成離題婉拒。
+    assert "整理門診醫囑" in SYSTEM_PROMPT
+    # 查不到資料也要把文字整理完。
+    assert "本輪屬於 (e2) 時，查不到資料也要依使用者給的文字完成整理" in SYSTEM_PROMPT
+
+
 def test_date_context_gives_the_taipei_date_and_weekday():
     """模型要把「昨天」「禮拜一」換成幾天前，得先知道今天是台北的哪一天。"""
     from datetime import datetime, timezone

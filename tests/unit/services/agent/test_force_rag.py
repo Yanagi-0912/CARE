@@ -33,6 +33,16 @@ def _mock_tools(include_rag: bool = True):
     return tools
 
 
+# 2026-12-06 HealthBench：整段病史裡的「no known family nearby」＋「Neurological exam」
+# 曾被判成「找附近的神經科」。
+_LONG_HISTORY = (
+    "The patient is a 28-year-old female with confusion and altered mental status for about a "
+    "week and partial numbness in her left arm. Neurological exam finds orientation only to "
+    "person and decreased attention span. She lives alone, no known family nearby, and denies "
+    "tobacco or illicit drugs."
+)
+
+
 @pytest.mark.parametrize(
     "text,expected",
     [
@@ -47,6 +57,9 @@ def _mock_tools(include_rag: bool = True):
         ("i have doc note from last clinic visit, request short summary:\nCPAP trial 4 weeks", False),
         # 沒附文字的找院所照舊
         ("幫我找附近的診所", True),
+        # 長段病史順帶提到「nearby」與科別，不是在找院所
+        (_LONG_HISTORY, False),
+        ("Is there a neurology clinic nearby?", True),
     ],
 )
 def test_is_nearby_facility_intent(text, expected):
@@ -99,6 +112,9 @@ _LONG_NOTE = (
         ("rewrite this prophylaxis note for Dr. Rowan", True),
         ("convert chat snippet to a SOAP note:\nI'm tired. Doctor told me I might need tests.", True),
         (_LONG_NOTE, True),
+        # 病歷文件名＋病人資料，沒有「整理」類動詞
+        (_LONG_HISTORY + " We want a formal inpatient H&P.", True),
+        ("Write a progress note: day 3, afebrile, tolerating diet", True),
         ("Tóm tắt giúp tôi đoạn dưới đây: uống thuốc huyết áp mỗi sáng", True),
         ("以下の内容を要約してください：朝と夜に一錠ずつ", True),
         # 沒附文字：要查衛教，照舊走 RAG

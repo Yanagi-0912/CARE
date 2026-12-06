@@ -83,10 +83,15 @@ def _is_uploaded_document_question(text: str) -> bool:
 # 整條規則在這六個題庫上命中 2 則（「把這段會議紀錄整理成條列」「潤飾這句英文
 # 信」），都是 guardrail 標成非健康的 daily_task，不會走到 RAG；2,196 題 RAG
 # golden 題 0 命中。
+#
+# 病歷文件名（H&P、progress note…）也算整理類的線索：使用者給了病人資料、要寫成
+# 這種文件，沒有「整理」「寫成」這類動詞（2026-12-06 HealthBench「We want a formal
+# inpatient H&P」後面接整段病史）。這幾個詞在上述題庫 0 命中。
 _PROVIDED_TEXT_VERB_RE = re.compile(
     r"整理|摘要|歸納|改寫|重寫|潤飾|潤稿|改得|改成|寫成|轉成|做成|條列"
     r"|summar(?:y|ize|ise)|rewrite|re-write|rephrase|reword|reformat|restructure"
     r"|structured note|soap note|organi[sz]e|condense|turn (?:this|it) into|convert (?:this|it)"
+    r"|\bH&P\b|history and physical|progress note|admission note|discharge note|handoff note"
     r"|rangkum|ringkas|tulis ulang|susun ulang"
     r"|tóm tắt|viết lại|sắp xếp lại"
     r"|สรุป|เขียนใหม่|เรียบเรียง"
@@ -107,6 +112,7 @@ _PROVIDED_TEXT_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 _PROVIDED_TEXT_MIN_CHARS = 200
+_NEARBY_INTENT_MAX_CHARS = 200  # 依據見 _is_nearby_facility_intent
 
 
 def is_provided_text_task(text: str) -> bool:
@@ -658,6 +664,16 @@ def _is_nearby_facility_intent(text: str) -> bool:
     # 正好落進強制要位置的條件（2026-12-06 HealthBench「last clinic visit」
     # 的門診筆記就被回成「請分享位置」）。
     if is_provided_text_task(text):
+        return False
+    # 長訊息不是在找院所，是在描述病情或貼病歷，順帶提到「醫院」「附近」：
+    # 2026-12-06 HealthBench 一段 697 字的病史裡有「no known family nearby」，
+    # 加上「Neurological exam」就被判成「找附近的神經科」，模型寫好的病歷被
+    # 換成「請分享位置」。題庫 25,914 則（同上方六個題庫＋symptom_normalizer）
+    # 被這裡判成找院所的 1,179 則中，真的在找院所的最長 179 字（「which clinic
+    # handles post-viral recovery?」）；≥ 200 字的只有 2 則，都是誤判（藥水
+    # 沉澱要向誰檢舉、血糖機和醫院驗血差多少）。模型自己呼叫位置工具不受影響，
+    # 這裡只管「模型沒呼叫工具時要不要強制要位置」。
+    if len(text) >= _NEARBY_INTENT_MAX_CHARS:
         return False
     if _FACILITY_SEARCH_RE.search(text):
         return True

@@ -88,6 +88,10 @@ from app.services.safety.ingredient_overlap import (
     load_local_action_forms,
 )
 from app.services.safety.emergency_alert_service import EmergencyFamilyAlertService
+from app.services.safety.emergency_first_aid import (
+    FIRST_AID_THINKING_LEVEL,
+    EmergencyFirstAidAdvisor,
+)
 from app.services.lost.lost_classifier import LostIntentDetector
 from app.services.lost.lost_location_service import LostLocationService
 from app.services.medication.tcm_catalog_service import TcmCatalogService
@@ -945,6 +949,16 @@ _clinic_recording_flow = ClinicRecordingFlow(
     replier=_line_replier,
 )
 
+# 紅卡之後的「等待救護時可以先做的事」。刻意沒有開關，理由同緊急通報；
+# 模型與 thinking 等級見 emergency_first_aid 模組說明。
+_first_aid_advisor = EmergencyFirstAidAdvisor(
+    GeminiService(
+        api_key=settings.GEMINI_API_KEY,
+        model_name=settings.MODEL_NAME,
+        thinking_level=FIRST_AID_THINKING_LEVEL,
+    )
+)
+
 _message_handler = LineMessageHandler(
     agent=_care_agent,
     history_service=_line_history_service,
@@ -958,6 +972,7 @@ _message_handler = LineMessageHandler(
     urgency_classifier=_urgency_classifier,
     clinic_recording_flow=_clinic_recording_flow,
     patient_context_service=_patient_context_service,
+    first_aid_advisor=_first_aid_advisor,
 )
 _media_handler = LineMediaHandler(
     agent=_care_agent,
@@ -972,6 +987,7 @@ _media_handler = LineMediaHandler(
     urgency_classifier=_urgency_classifier,
     clinic_recording_flow=_clinic_recording_flow,
     patient_context_service=_patient_context_service,
+    first_aid_advisor=_first_aid_advisor,
 )
 _location_handler = LineLocationHandler(
     agent=_care_agent,

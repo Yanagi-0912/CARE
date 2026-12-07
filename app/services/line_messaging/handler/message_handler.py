@@ -97,6 +97,7 @@ class BaseLineMessageHandler:
         urgency_classifier=None,
         clinic_recording_flow=None,
         patient_context_service=None,
+        first_aid_advisor=None,
     ):
         self._agent = agent
         self._history_service = history_service
@@ -119,6 +120,8 @@ class BaseLineMessageHandler:
         self._patient_context_service = patient_context_service
         # 打「看診錄音」直接進錄音流程。沒注入時照一般訊息進 agent。
         self._clinic_recording_flow = clinic_recording_flow
+        # 紅卡之後補一則「等待救護時可以先做的事」（見 _send_first_aid）。沒注入時不送。
+        self._first_aid_advisor = first_aid_advisor
         # 併行任務要被持有參考直到完成，否則可能在跑完之前就被 GC 回收。
         self._safety_alert_tasks: set[asyncio.Task] = set()
         self._loading_animation_tasks: set[asyncio.Task] = set()
@@ -616,12 +619,52 @@ class BaseLineMessageHandler:
         通知必須等解析：要通知的是**病人**的照顧者，而孫子回報阿公跌倒時，
         病人是阿公不是孫子。給發話者的那一則要等通知結果：只有真的送達才能說
         家人收到了。推測出的人物只活在這個任務裡，不寫回 state 或資料庫。
+
+        急救步驟跟人物解析同時起跑：它不需要知道是誰出事，也不該排在通報後面多等。
         """
+        first_aid = (
+            asyncio.create_task(self._send_first_aid(user_id, user_text, verdict, language))
+            if self._first_aid_advisor is not None
+            else None
+        )
         resolved = await self._resolve_emergency_people(
             user_id, user_text, verdict, language, earlier
         )
         outcomes = await self._alert_patients_family(user_id, user_text, verdict, resolved)
         await self._tell_reporter(user_id, resolved, outcomes, language)
+        if first_aid is not None:
+            await first_aid
+
+    async def _send_first_aid(
+        self,
+        user_id: str,
+        user_text: str,
+        verdict: UrgencyVerdict,
+        language: str,
+    ) -> None:
+        """推一則等待救護時的步驟：固定的開頭（先打 119、以 119 指示為準）＋模型寫的步驟。
+
+        產生失敗、空白或推播失敗都只記 log：紅卡早已送出，這則是補充，不重試、不改送別的。
+        """
+        t0 = time.perf_counter()
+        try:
+            steps = await self._first_aid_advisor.steps(user_text, verdict.display, language)
+        except Exception:  # noqa: BLE001 - 背景旁路，例外不得逸散
+            logger.exception("緊急狀況急救步驟產生失敗")
+            steps = None
+        if not steps:
+            log_stage(logger, "emergency_first_aid", ok=False, reason="no_steps",
+                      ms=int((time.perf_counter() - t0) * 1000))
+            return
+        try:
+            ok = await self._replier.push_text(
+                user_id, t("text.emergency.first_aid.heading", language) + "\n" + steps
+            )
+        except Exception:  # noqa: BLE001 - 背景旁路，例外不得逸散
+            logger.exception("緊急狀況急救步驟推播失敗")
+            ok = False
+        log_stage(logger, "emergency_first_aid", ok=ok, chars=len(steps),
+                  ms=int((time.perf_counter() - t0) * 1000))
 
     async def _resolve_emergency_people(
         self,

@@ -337,6 +337,16 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "th": "ช่วงนี้แจ้งครอบครัวของ{name}ไปหลายครั้งแล้ว ครั้งนี้จึงไม่ได้แจ้งอีก โปรดโทร 119 โดยตรงและอยู่กับ{name}",
         "ja": "最近{name}のご家族には何度も知らせているため、今回は知らせていません。直接 119 に電話し、{name}のそばにいてください。",
     },
+    # 紅卡之後的急救步驟開頭（見 emergency_first_aid）。固定文案、不交給模型：
+    # 還沒打 119 就先打，而且 119 人員在電話中的指示優先於下面模型寫的步驟。
+    "text.emergency.first_aid.heading": {
+        "zh-TW": "等待救護時可以先做的事（還沒打 119 請先撥打；119 人員在電話中的指示優先）：",
+        "en": "While waiting for help (if you haven't called 119 yet, call now; follow the 119 dispatcher's instructions first):",
+        "id": "Sambil menunggu bantuan (jika belum menelepon 119, telepon sekarang; utamakan petunjuk petugas 119 di telepon):",
+        "vi": "Trong lúc chờ cấp cứu (nếu chưa gọi 119, hãy gọi ngay; ưu tiên làm theo hướng dẫn của nhân viên 119 qua điện thoại):",
+        "th": "ระหว่างรอความช่วยเหลือ (ถ้ายังไม่ได้โทร 119 ให้โทรทันที และทำตามคำแนะนำของเจ้าหน้าที่ 119 ทางโทรศัพท์ก่อน):",
+        "ja": "救急隊を待つ間にできること（まだ 119 に電話していなければ今すぐ電話し、電話での 119 の指示を優先してください）：",
+    },
     # 同一句裡發話者自己也有急症：兩人的狀況分開講，不合併成一句。
     "text.emergency.self_also_urgent": {
         "zh-TW": "你自己的狀況也可能需要立即處置，打 119 時請一併說明。",

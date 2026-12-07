@@ -266,9 +266,24 @@ class History:
         pass
 
 
+class FirstAid:
+    """急救步驟：記下收到的原話與判定；fail=True 模擬模型出錯。"""
+
+    def __init__(self, *, steps="1. 留在病人身邊\n2. 注意呼吸", fail=False):
+        self._steps = steps
+        self.fail = fail
+        self.calls: list[tuple[str, str | None, str]] = []
+
+    async def steps(self, user_text, display, language):
+        self.calls.append((user_text, display, language))
+        if self.fail:
+            raise RuntimeError("model down")
+        return self._steps
+
+
 class Pipeline:
     def __init__(self, *, two_grandpas=False, grandpa_links_back=True, recipients=None,
-                 disabled=(), push_ok=True):
+                 disabled=(), push_ok=True, first_aid=None):
         self.clock = Clock()
         self.llm = ScriptedUrgencyLLM()
         self.agent_llm = AgentLLM()
@@ -300,6 +315,7 @@ class Pipeline:
                 authorization_service=self.authorization,
                 user_profile_service=profiles,
             ),
+            first_aid_advisor=first_aid,
         )
 
     async def say(self, text: str) -> None:
@@ -538,6 +554,61 @@ async def test_too_many_reports_about_grandpa_are_rate_limited_but_the_card_stil
         "text.emergency.result.member.rate_limited", name="阿公"
     )
     assert [k for k, _, _ in pipeline.line.log].count("reply") == 4
+
+
+# --- 紅卡之後的急救步驟 --------------------------------------------------------
+
+FIRST_AID_HEADING = _say("text.emergency.first_aid.heading")
+
+
+@pytest.mark.asyncio
+async def test_first_aid_steps_follow_the_red_card_with_the_fixed_heading():
+    """紅卡仍是第一則；發話者另外收到「固定開頭＋步驟」，家人通報照舊。"""
+    first_aid = FirstAid()
+    pipeline = Pipeline(first_aid=first_aid)
+
+    await pipeline.say("我阿公跌倒了，叫不醒")
+
+    assert pipeline.red_card_first()
+    texts = pipeline.reporter_texts()
+    assert FIRST_AID_HEADING + "\n1. 留在病人身邊\n2. 注意呼吸" in texts
+    assert _say("text.emergency.result.member.sent", name="阿公") in texts
+    assert len(pipeline.line.to("flex", AUNT)) == 1
+    # 原話與判定原樣交給步驟產生器，語言跟著使用者設定
+    assert first_aid.calls == [("我阿公跌倒了，叫不醒", "你提到有人失去意識", "zh-TW")]
+
+
+@pytest.mark.asyncio
+async def test_first_aid_failure_never_touches_the_card_or_the_family_alert():
+    pipeline = Pipeline(first_aid=FirstAid(fail=True))
+
+    await pipeline.say("我阿公跌倒了，叫不醒")
+
+    assert pipeline.red_card_first()
+    assert len(pipeline.line.to("flex", AUNT)) == 1
+    assert pipeline.reporter_texts() == [_say("text.emergency.result.member.sent", name="阿公")]
+
+
+@pytest.mark.asyncio
+async def test_empty_first_aid_steps_send_nothing_extra():
+    pipeline = Pipeline(first_aid=FirstAid(steps=None))
+
+    await pipeline.say("我昏倒了")
+
+    assert pipeline.red_card_first()
+    assert pipeline.reporter_texts() == [_say("text.emergency.result.self.sent")]
+
+
+@pytest.mark.asyncio
+async def test_no_first_aid_for_messages_that_are_not_emergencies():
+    first_aid = FirstAid()
+    pipeline = Pipeline(first_aid=first_aid)
+
+    for text, (emergency, _) in SCRIPT.items():
+        if not emergency:
+            await pipeline.say(text)
+
+    assert first_aid.calls == []
 
 
 @pytest.mark.asyncio
